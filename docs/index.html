@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Play the card-game agents</title>
+<link rel="stylesheet" href="style.css">
+<script src="https://cdn.jsdelivr.net/pyodide/v0.27.2/full/pyodide.js"></script>
+</head>
+<body>
+<header>
+  <h1>Play against the agents</h1>
+  <p class="muted">One recursive-transformer network, trained by self-play, for three card games.
+  Everything runs in your browser: the game rules and the network are Python (Pyodide + NumPy).</p>
+</header>
+<main id="app"><p class="muted" id="boot">Loading Python… (first visit downloads ~15&nbsp;MB)</p></main>
+<footer class="muted">Agents: Kuhn Poker (exploitability 0.12), Blackjack (optimal play),
+Trio (beats a perfect-memory rule-based player). Source: player1 project.</footer>
+
+<script type="module">
+// The only JavaScript: boot Pyodide, then forward clicks to Python (evaluation/web_app.py).
+const root = document.getElementById("app");
+const say = (t) => { const b = document.getElementById("boot"); if (b) b.textContent = t; };
+
+const pyodide = await loadPyodide();
+say("Loading NumPy…");
+await pyodide.loadPackage("numpy");
+say("Loading game code…");
+const files = await (await fetch("py/manifest.json")).json();
+for (const f of files) {
+  const src = await (await fetch("py/" + f)).text();
+  const dir = "/home/pyodide/app/" + f.split("/").slice(0, -1).join("/");
+  pyodide.FS.mkdirTree(dir);
+  pyodide.FS.writeFile("/home/pyodide/app/" + f, src);
+}
+const app = await pyodide.runPythonAsync(`
+import sys
+sys.path.insert(0, "/home/pyodide/app")
+from pyodide.http import pyfetch
+from web_app import App
+
+async def loader(game):
+    resp = await pyfetch(f"models/{game}.npz")
+    return await resp.bytes()
+
+App(loader)
+`);
+
+let busy = false, timer = null;
+const show = (htmlText) => { root.innerHTML = htmlText; };
+
+async function run(cmd, arg = "") {
+  if (busy) return;
+  busy = true;
+  clearTimeout(timer);
+  try { show(await app.handle(cmd, arg)); } finally { busy = false; }
+  schedule();
+}
+
+function schedule() {
+  if (app.agent_pending()) timer = setTimeout(() => run("agent"), app.next_delay());
+}
+
+root.addEventListener("click", (e) => {
+  const el = e.target.closest("[data-cmd]");
+  if (el && !el.disabled) run(el.dataset.cmd, el.dataset.arg || "");
+});
+
+say("Loading the Trio agent…");
+await run("game", "trio");
+</script>
+</body>
+</html>

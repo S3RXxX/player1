@@ -1,79 +1,160 @@
 """
-Play interactively against a trained agent from the command line.
+Play against the trained agents in the terminal.
 
-    python -m evaluation.play_human --env kuhn_poker --checkpoint checkpoints/kuhn_poker_best.pt
-    python -m evaluation.play_human --env trio --num-players 4 --checkpoint checkpoints/trio_best.pt
+    python -m evaluation.play_human --env trio --num-players 4
+    python -m evaluation.play_human --env kuhn_poker
+    python -m evaluation.play_human --env blackjack --checkpoint runs/blackjack3/blackjack.pt
+
+Defaults to the curated agents in agents/<game>.pt. Type the number of a
+move; `h` toggles the agent's hints, `l` shows the move log, `q` quits.
+The browser version of the same tables lives in docs/ (evaluation/web_app.py).
 """
 
 import argparse
+import os
+import sys
+import time
 
-import torch
+from evaluation.play_session import GAME_TITLES, GAMES, GameSession, default_checkpoint, load_agent
 
-from envs import ENV_REGISTRY, make_env
-from model.agent import PPOAgent
-from training.train import parse_num_players
+if os.name == "nt":
+    os.system("")                         # enable ANSI colours in the Windows console
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+except (AttributeError, ValueError):
+    pass
 
-
-def _prompt_human_action(env, obs) -> int:
-    legal = obs.legal_actions
-    names = env.action_names
-    while True:
-        options = ", ".join(f"{a}={names[a]}" for a in legal)
-        raw = input(f"Your move [{options}]: ").strip().lower()
-        for a in legal:
-            if raw == str(a) or raw == names[a].lower():
-                return a
-        print("Invalid input, try again.")
+BOLD, DIM, RED, GREEN, YELLOW, CYAN, RESET = (
+    "\033[1m", "\033[2m", "\033[31m", "\033[32m", "\033[33m", "\033[36m", "\033[0m")
 
 
-def play(env_name: str, checkpoint: str, human_seat: int, device, env_kwargs=None):
-    ckpt = torch.load(checkpoint, map_location=device, weights_only=False)
-    env_kwargs = env_kwargs if env_kwargs is not None else ckpt.get("env_kwargs", {})
-    env = make_env(env_name, **env_kwargs)
-    agent = PPOAgent.from_checkpoint(ckpt, device)
-    agent.eval()
+def card(c) -> str:
+    if c is None:
+        return f"{DIM}[??]{RESET}"
+    txt = c["rank"] + c.get("suit", "")
+    return f"[{RED if c.get('red') else ''}{txt}{RESET}]"
 
-    print(f"Playing {env_name} vs. agent (checkpoint iter {ckpt.get('iter')}). "
-          f"You are seat {human_seat}. Type an action name or id.\n")
 
-    while True:
-        obs = env.reset()
-        print(env.render_for(human_seat))
-        while True:
-            player = env.current_player()
-            probs, value = agent.action_probs(obs, device)
-            if player != human_seat:
-                action = int(torch.multinomial(probs, 1).item())
-                print(f"Agent (seat {player}) plays {env.action_names[action]} (value~{value:.2f})")
+def tcard(value, up=False, mine=False) -> str:
+    if value is None:
+        return f"{DIM}##{RESET}"
+    s = f"{value:>2}"
+    if up:
+        return f"{YELLOW}{BOLD}{s}{RESET}"
+    return f"{CYAN}{s}{RESET}" if mine else s
+
+
+def render(v: dict) -> str:
+    out = [f"\n{BOLD}== {v['title']} | hand {v['hand_no']} =={RESET}"]
+    if v["game"] == "kuhn_poker":
+        out.append(f"  Agent: {card(v['agent']['card'])}  ({v['agent']['chips_in']} in)")
+        out.append(f"  Pot: {v['pot']}")
+        out.append(f"  You:   {card(v['you']['card'])}  ({v['you']['chips_in']} in, {v['you']['position']})")
+    elif v["game"] == "blackjack":
+        d = v["dealer"]
+        out.append(f"  Dealer: {' '.join(card(c) for c in d['cards'])}"
+                   + (f"  = {d['total']}" if d["total"] else ""))
+        out.append(f"  You:    {' '.join(card(c) for c in v['you']['cards'])}  = {v['you']['total']}")
+        if "agent" in v:
+            a = v["agent"]
+            out.append(f"  Agent (same shoe): {' '.join(card(c) for c in a['cards'])}  = {a['total']}"
+                       f"   [{', '.join(a['moves'])}]")
+    else:
+        for p in v["players"]:
+            cards = " ".join(tcard(c["value"], c["revealed"], p["name"] == "You") for c in p["cards"])
+            trios = ",".join(map(str, p["trios"])) or "-"
+            arrow = f"{GREEN}>{RESET}" if p["to_act"] else " "
+            out.append(f" {arrow} {p['name']:<8} {cards}   trios: {trios}")
+        mid = []
+        for j, m in enumerate(v["middle"]):
+            if m["state"] == "gone":
+                mid.append(" .")
+            elif m["state"] == "revealed":
+                mid.append(tcard(m["value"], up=True))
             else:
-                if env.num_players == 1:
-                    best = int(torch.argmax(probs).item())
-                    print(f"[agent would play: {env.action_names[best]}, value~{value:.2f}]")
-                action = _prompt_human_action(env, obs)
-            result = env.step(action)
-            print(env.render_for(human_seat))
-            if result.done:
-                print(f"Episode finished. Rewards: {result.rewards} {result.info}\n")
-                break
-            obs = result.obs
-        if not input("Play again? [y/n]: ").strip().lower().startswith("y"):
-            break
-    print("Thanks for playing!")
+                mid.append(tcard(m.get("value")))
+        out.append(f"   Middle:  {' '.join(mid)}   (numbered 1..{len(mid)} left to right)")
+        if v.get("last_turn"):
+            lt = v["last_turn"]
+            seq = ", ".join(f"{c['value']} ({c['from']})" for c in lt["cards"])
+            out.append(f"   {DIM}Last turn: {lt['who']} revealed {seq}: "
+                       f"{'trio' if lt['outcome'] == 'trio' else 'no match'}{RESET}")
+    return "\n".join(out)
+
+
+def score_line(v) -> str:
+    s = v["score"]
+    if v["game"] == "kuhn_poker":
+        return f"Score after {s['hands']} hands: you {s['human']:+g} chips"
+    if v["game"] == "blackjack":
+        return f"Score after {s['hands']} hands: you {s['human']:+g}, agent (same shoes) {s['agent']:+g}"
+    return f"After {s['hands']} games: you won {s['wins']}, agents won {s['losses']}, draws {s['draws']}"
+
+
+def play(session: GameSession, delay: float = 0.6):
+    hints = False
+    while True:
+        v = session.view()
+        print(render(v))
+        while not session.done() and not session.human_to_act():
+            session.agent_step()
+            print(f"  {DIM}{session.log[-1]}{RESET}")
+            time.sleep(delay)
+            if session.game == "trio" and session.last_event in ("mismatch", "trio"):
+                print(render(session.view()))
+        if session.done():
+            v = session.view()
+            print(render(v))
+            print(f"\n{BOLD}{v['result']['text']}{RESET}   {score_line(v)}")
+            if input("Play again? [Y/n] ").strip().lower().startswith("n"):
+                return
+            session.new_hand()
+            continue
+        v = session.view()
+        hint = session.hint() if hints else {}
+        print(f"\n{GREEN}Your move.{RESET}" +
+              (f"  {DIM}(agent's value estimate for you: {hint['value']:+.2f}){RESET}" if hint else ""))
+        for i, a in enumerate(v["actions"], 1):
+            pct = f"  {DIM}agent: {100 * hint['probs'][a['id']]:.0f}%{RESET}" if hint else ""
+            print(f"  {i:>2}. {a['label']}{pct}")
+        raw = input("Choose a number (h = hints, l = log, q = quit): ").strip().lower()
+        if raw == "q":
+            return
+        if raw == "h":
+            hints = not hints
+            continue
+        if raw == "l":
+            print("\n".join("  " + line for line in session.log[-30:]))
+            continue
+        if raw.isdigit() and 1 <= int(raw) <= len(v["actions"]):
+            session.human_step(v["actions"][int(raw) - 1]["id"])
+            print(f"  {session.log[-1]}")
+        else:
+            print("  Invalid choice.")
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--env", choices=list(ENV_REGISTRY.keys()), required=True)
-    parser.add_argument("--checkpoint", type=str, required=True)
-    parser.add_argument("--human-seat", type=int, default=0)
-    parser.add_argument("--num-players", type=str, default=None)
-    parser.add_argument("--cpu", action="store_true")
-    args = parser.parse_args()
+    p = argparse.ArgumentParser(description="Play against a trained agent in the terminal.")
+    p.add_argument("--env", choices=GAMES, default="trio")
+    p.add_argument("--checkpoint", default=None, help="default: agents/<env>.pt")
+    p.add_argument("--num-players", type=int, default=4, choices=(3, 4, 5, 6), help="Trio only")
+    p.add_argument("--deterministic", action="store_true", help="agents play their most likely move")
+    p.add_argument("--delay", type=float, default=0.6, help="seconds between agent moves")
+    p.add_argument("--seed", type=int, default=None)
+    args = p.parse_args()
 
-    device = torch.device("cuda" if (torch.cuda.is_available() and not args.cpu) else "cpu")
-    np_ = parse_num_players(args.num_players)
-    play(args.env, args.checkpoint, args.human_seat, device,
-         env_kwargs=None if np_ is None else {"num_players": np_})
+    ck = args.checkpoint or default_checkpoint(args.env)
+    if ck is None:
+        sys.exit(f"no checkpoint for {args.env}: pass --checkpoint")
+    agent = load_agent(ck, "cpu")
+    print(f"{BOLD}{GAME_TITLES[args.env]}{RESET} vs. {ck}")
+    session = GameSession(args.env, agent, num_players=args.num_players,
+                          deterministic=args.deterministic, seed=args.seed)
+    try:
+        play(session, args.delay)
+    except (KeyboardInterrupt, EOFError):
+        pass
+    print("\n" + score_line(session.view()) + "\nThanks for playing!")
 
 
 if __name__ == "__main__":

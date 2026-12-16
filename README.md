@@ -12,11 +12,16 @@ envs/
 model/
   backbone.py     # tokeniser + recursive (looped) transformer + heads
   agent.py        # PPOAgent: shared backbone + one GameAdapter per game
+  np_backbone.py  # NumPy-only inference (same outputs), used in the browser
 utils/obs_utils.py  # Observation list -> padded Batch, absolute -> relative seats
 training/         # rollout.py (credit assignment), ppo.py (GAE + PPO), train.py (CLI),
                   # imitate.py (behaviour cloning from a scripted player)
 evaluation/       # evaluate.py (batched matches), kuhn_exploitability.py (exact),
-                  # trio_heuristic.py (rule-based Trio player), play_human.py (CLI)
+                  # trio_heuristic.py (rule-based Trio player),
+                  # play_session.py (you vs. agents), play_human.py (terminal),
+                  # web_app.py (browser table), export_web.py (builds docs/)
+agents/           # the best trained agent per game
+docs/             # play in the browser (Pyodide); publishable on GitHub Pages
 tests/            # behaviour tests (no training)
 report/           # LaTeX report (one file per section) + make_figures.py
 ```
@@ -114,12 +119,45 @@ python -m training.train --env trio --num-players 3-6 --env-kwargs '{"trio_rewar
 | Kuhn Poker | best exploitability 0.120 (uniform 0.458); self-play PPO cycles |
 | Trio | imitation + PPO fine-tune: wins 68/52/37/29% vs rule-based players at 3/4/5/6 players (fair share 33/25/20/17%) |
 
+## Play against the agents
+
+**Terminal** (uses `agents/<game>.pt` by default; `h` toggles the agent's hints):
+
+```bash
+python -m evaluation.play_human --env trio --num-players 4
+python -m evaluation.play_human --env kuhn_poker
+python -m evaluation.play_human --env blackjack
+```
+
+**Browser**: `docs/` is a static site that runs Python in the page with
+[Pyodide](https://pyodide.org): the game code from `envs/`, the session logic
+and a NumPy copy of the network (`model/np_backbone.py`, identical outputs to
+PyTorch, tested). No server-side code, so it works on GitHub Pages:
+
+```bash
+python -m http.server -d docs 8000          # local: open http://localhost:8000
+```
+
+To publish: push the repo to GitHub, then *Settings → Pages → Deploy from a
+branch → `main` / `/docs`*. The page appears at
+`https://<user>.github.io/<repo>/`. (For a `<user>.github.io` repo, copy the
+contents of `docs/` there instead.) After retraining, or after editing the
+game/session code, rebuild the folder:
+
+```bash
+python -m evaluation.export_web               # weights from agents/*.pt + Python sources
+python -m evaluation.export_web --sources-only
+```
+
+Kuhn Poker: you vs. the agent, alternating seats. Blackjack: the agent replays
+each hand from the same shuffled shoe, so you can compare. Trio: you and
+2-5 agents. "Show agent hints" displays the agent's move probabilities.
+
 ## Evaluation
 
 ```bash
-python -m evaluation.evaluate --env kuhn_poker --checkpoint checkpoints/kuhn_poker_best.pt
-python -m evaluation.kuhn_exploitability --checkpoint checkpoints/kuhn_poker_best.pt
-python -m evaluation.play_human --env trio --num-players 4 --checkpoint checkpoints/trio_best.pt
+python -m evaluation.evaluate --env kuhn_poker --checkpoint agents/kuhn_poker.pt
+python -m evaluation.kuhn_exploitability --checkpoint agents/kuhn_poker.pt
 ```
 
 ## Trio
