@@ -1,3 +1,9 @@
+
+# Manually added files
+deprecated/
+Deprecated/
+*.zip
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]
