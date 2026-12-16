@@ -8,14 +8,17 @@ envs/
   base_env.py     # CardGameEnv, Observation, card/zone/seat conventions
   kuhn_poker.py   # 2 players, history-driven poker
   blackjack.py    # 1 seat vs scripted dealer, growing hand
-  trio.py         # Trio, 3-6 players, memory game (not trained/tested yet)
+  trio.py         # Trio, 3-6 players, memory game
 model/
   backbone.py     # tokeniser + recursive (looped) transformer + heads
   agent.py        # PPOAgent: shared backbone + one GameAdapter per game
 utils/obs_utils.py  # Observation list -> padded Batch, absolute -> relative seats
-training/         # rollout.py (credit assignment), ppo.py (GAE + PPO), train.py (CLI)
-evaluation/       # evaluate.py (vs random / vs checkpoint), play_human.py (CLI)
+training/         # rollout.py (credit assignment), ppo.py (GAE + PPO), train.py (CLI),
+                  # imitate.py (behaviour cloning from a scripted player)
+evaluation/       # evaluate.py (batched matches), kuhn_exploitability.py (exact),
+                  # trio_heuristic.py (rule-based Trio player), play_human.py (CLI)
 tests/            # behaviour tests (no training)
+report/           # LaTeX report (one file per section) + make_figures.py
 ```
 
 ## Install / test
@@ -33,7 +36,7 @@ An `Observation` is a list of **card tokens** plus a list of **history events**:
 |---|---|
 | `hand_cards` | your private cards |
 | `public_cards` + `public_zones/owners/slots` | every other card token: table cards, other players' face-down cards (`HIDDEN_CARD`), revealed cards, won cards... |
-| `history_actions/actors` (+ optional `history_cards/owners`) | chronological events, optionally with the card an event showed and whose it was |
+| `history_actions/actors` (+ optional `history_cards/owners/slots`) | chronological events, optionally with the card an event showed, whose it was and which slot it came from (same owner/slot embeddings as card tokens, so attention can match an event to the card it revealed) |
 | `scalars` | small per-game feature vector |
 | `num_players`, `current_player`, `legal_actions`, `game` | |
 
@@ -60,7 +63,9 @@ Recursive Model style). Consequences:
 
 * compute depth is independent of parameter count; `n_recursions` can be
   raised at inference (`agent(obs, device, n_recursions=16)`)
-* `grad_recursions=k` backpropagates only through the last k recursions (TRM trick)
+* `grad_recursions=k` backpropagates only through the last k recursions (TRM trick).
+  Without TRM's deep supervision this badly hurt learning on Trio, so keep the
+  default (full backprop) unless memory-bound
 * `halt_tol` stops early at inference when the [CLS] state has converged
 
 The policy is a dot product between the state and the game's **action
@@ -71,31 +76,49 @@ across games.
 
 Key `BackboneConfig` fields: `d_model=128, n_heads=4, layers_per_block=2,
 n_recursions=4, grad_recursions=None, history_encoder="gru",
-max_history=256, dropout=0.0` (keep dropout at 0 for PPO).
+max_history=256, dropout=0.0, norm="post", amp=False` (keep dropout at 0 for PPO).
 
 ## Training (PPO self-play)
 
 ```bash
-python -m training.train --env kuhn_poker --iterations 2000
-python -m training.train --env blackjack  --iterations 2000
-python -m training.train --env trio --num-players 3-6 --iterations 5000 --n-recursions 6
+python -m training.train --env kuhn_poker --iterations 500 --num-envs 64 --lr 1e-4 \
+    --epochs 2 --minibatch-size 1024 --entropy-coef 0.05
+python -m training.train --env blackjack --iterations 400 --num-envs 64 --lr 3e-4 \
+    --epochs 4 --minibatch-size 1024 --entropy-coef 0.003
+# Trio: imitate the rule-based player first, then fine-tune with PPO
+python -m training.imitate --env trio --num-players 3-6 --env-kwargs '{"trio_reward": 0.2}' \
+    --teacher trio_heuristic --games 3500 --epochs 4 --batch-size 128 --amp --out runs/trio_bc/trio.pt
+python -m training.train --env trio --num-players 3-6 --env-kwargs '{"trio_reward": 0.2}' \
+    --init-checkpoint runs/trio_bc/trio.pt --iterations 400 --num-envs 64 --steps-per-iter 32 \
+    --lr 5e-5 --epochs 2 --minibatch-size 256 --entropy-coef 0.005 --gpu-mem-fraction 0.7
 ```
 
 * One shared policy plays every seat. Rewards are accumulated per player
   and assigned to that player's previous decision, and GAE runs per
   (env, episode, player) sub-trajectory, for any number of players.
 * At the end of a rollout batch, unfinished episodes are **bootstrapped**
-  with `V(env.observe(player))` when the env implements `observe()` (all
-  included games do; required for long games like Trio), otherwise they are
-  played to the end.
+  with `V(env.observe(player))` (all included games implement `observe()`).
 * Rollouts run in eval mode; the update recomputes identical log-probs (tested).
+* Useful flags: `--lr-schedule linear` (default; Adam needs a decaying lr to settle),
+  `--amp` (bf16), `--gpu-mem-fraction` (on Windows, prevents GPU memory spilling
+  into system RAM, which slows training ~7x), `--threads`, `--env-kwargs` (JSON),
+  `--init-checkpoint`.
 * Checkpoints store the backbone config, game specs and env kwargs:
   `PPOAgent.from_checkpoint(path)`.
+
+## Results (details in `report/main.pdf`)
+
+| game | result |
+|---|---|
+| Blackjack | -0.047 per hand = the exact optimum (DP) |
+| Kuhn Poker | best exploitability 0.120 (uniform 0.458); self-play PPO cycles |
+| Trio | imitation + PPO fine-tune: wins 68/52/37/29% vs rule-based players at 3/4/5/6 players (fair share 33/25/20/17%) |
 
 ## Evaluation
 
 ```bash
 python -m evaluation.evaluate --env kuhn_poker --checkpoint checkpoints/kuhn_poker_best.pt
+python -m evaluation.kuhn_exploitability --checkpoint checkpoints/kuhn_poker_best.pt
 python -m evaluation.play_human --env trio --num-players 4 --checkpoint checkpoints/trio_best.pt
 ```
 
@@ -107,10 +130,12 @@ included) lowest or highest card, or a middle card; a card that differs from
 the first one ends the turn and everything goes back; three identical cards
 win the trio. Win with 3 trios or the trio of 7s. 21 actions:
 `2k/2k+1` = lowest/highest of the player k seats after you, `12+j` = flip middle card j.
-Reward: winner +1, others −1/(n−1); `max_turns` (300) → draw.
+Reward: winner +1, others −1/(n−1); `max_turns` (300) → draw. Optional zero-sum
+shaping `trio_reward` (taker +β, others −β/(n−1)), used for training only.
 
 ## Notes
 
 * Checkpoints from the old GRU+MLP backbone cannot be loaded; retrain.
+* Training outputs go to `runs/` (git-ignored); `report/data/*.csv` keeps the curves.
 * `max_history=256` keeps the most recent events only; raise it for very
   long Trio games if memory of early reveals matters.

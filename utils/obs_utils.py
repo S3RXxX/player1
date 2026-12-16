@@ -33,6 +33,7 @@ class Batch:
     hist_actors: torch.Tensor       # (B, Lt) long, relative seat
     hist_cards: torch.Tensor        # (B, Lt) long
     hist_owners: torch.Tensor       # (B, Lt) long, relative seat
+    hist_slots: torch.Tensor        # (B, Lt) long, slot of the shown card (0 if unknown)
     hist_mask: torch.Tensor         # (B, Lt) bool
     hist_lengths: torch.Tensor      # (B,) long
     scalars: torch.Tensor           # (B, scalar_dim) float
@@ -55,12 +56,10 @@ def _rel(seat: int, observer: int, n: int) -> int:
 
 def _pad(rows: List[List[int]], pad_value: int, min_len: int = 1):
     max_len = max([len(r) for r in rows] + [min_len])
-    out = torch.full((len(rows), max_len), pad_value, dtype=torch.long)
-    mask = torch.zeros((len(rows), max_len), dtype=torch.bool)
-    for i, r in enumerate(rows):
-        if r:
-            out[i, :len(r)] = torch.tensor(r, dtype=torch.long)
-            mask[i, :len(r)] = True
+    padded = [list(r) + [pad_value] * (max_len - len(r)) for r in rows]
+    out = torch.tensor(padded, dtype=torch.long)
+    lengths = torch.tensor([len(r) for r in rows], dtype=torch.long)
+    mask = torch.arange(max_len).unsqueeze(0) < lengths.unsqueeze(1)
     return out, mask
 
 
@@ -68,7 +67,7 @@ def collate_observations(obs_list: List[Observation], num_actions: int, scalar_d
                          max_history: Optional[int] = None) -> Batch:
     assert len(obs_list) > 0
     c_ids, c_zones, c_owners, c_slots = [], [], [], []
-    h_act, h_actor, h_card, h_owner = [], [], [], []
+    h_act, h_actor, h_card, h_owner, h_slot = [], [], [], [], []
     for o in obs_list:
         me, n = o.current_player, o.num_players
         assert 1 <= n <= MAX_PLAYERS, f"num_players={n} outside 1..{MAX_PLAYERS}"
@@ -87,12 +86,14 @@ def collate_observations(obs_list: List[Observation], num_actions: int, scalar_d
         assert len(o.history_actors) == T
         hc = o.history_cards if o.history_cards is not None else [PAD_CARD] * T
         ho = o.history_owners if o.history_owners is not None else [NO_OWNER] * T
-        assert len(hc) == len(ho) == T, "history_* metadata length mismatch"
+        hs = o.history_slots if o.history_slots is not None else [0] * T
+        assert len(hc) == len(ho) == len(hs) == T, "history_* metadata length mismatch"
         start = 0 if max_history is None else max(0, T - max_history)
         h_act.append(list(o.history_actions[start:]))
         h_actor.append([_rel(s, me, n) for s in o.history_actors[start:]])
         h_card.append(list(hc[start:]))
         h_owner.append([_rel(s, me, n) for s in ho[start:]])
+        h_slot.append(list(hs[start:]))
 
     card_ids, card_mask = _pad(c_ids, PAD_CARD)
     card_zones, _ = _pad(c_zones, 0)
@@ -103,22 +104,24 @@ def collate_observations(obs_list: List[Observation], num_actions: int, scalar_d
     hist_actors, _ = _pad(h_actor, REL_NO_OWNER)
     hist_cards, _ = _pad(h_card, PAD_CARD)
     hist_owners, _ = _pad(h_owner, REL_NO_OWNER)
+    hist_slots, _ = _pad(h_slot, 0)
     hist_lengths = hist_mask.sum(dim=1)
 
-    scalars = torch.zeros((len(obs_list), scalar_dim), dtype=torch.float32)
-    legal = torch.zeros((len(obs_list), num_actions), dtype=torch.bool)
-    for i, o in enumerate(obs_list):
+    for o in obs_list:
         assert len(o.scalars) == scalar_dim, f"expected {scalar_dim} scalars, got {len(o.scalars)}"
-        if scalar_dim:
-            scalars[i] = torch.tensor(o.scalars, dtype=torch.float32)
+    scalars = torch.tensor([list(o.scalars) for o in obs_list], dtype=torch.float32
+                           ).reshape(len(obs_list), scalar_dim)
+    legal_rows = [[False] * num_actions for _ in obs_list]
+    for row, o in zip(legal_rows, obs_list):
         for a in o.legal_actions:
-            legal[i, a] = True
+            row[a] = True
+    legal = torch.tensor(legal_rows, dtype=torch.bool).reshape(len(obs_list), num_actions)
 
     return Batch(
         card_ids=card_ids, card_zones=card_zones, card_owners=card_owners,
         card_slots=card_slots, card_mask=card_mask,
         hist_actions=hist_actions, hist_actors=hist_actors, hist_cards=hist_cards,
-        hist_owners=hist_owners, hist_mask=hist_mask, hist_lengths=hist_lengths,
+        hist_owners=hist_owners, hist_slots=hist_slots, hist_mask=hist_mask, hist_lengths=hist_lengths,
         scalars=scalars,
         num_players=torch.tensor([o.num_players for o in obs_list], dtype=torch.long),
         legal_action_mask=legal,

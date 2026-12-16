@@ -1,0 +1,48 @@
+\section{Introduction}
+\label{sec:introduction}
+
+Card games are a natural test bed for learning agents: they combine hidden
+information, chance, long-term memory and, often, more than two players.
+They are also extremely varied. A poker hand holds two cards, a Blackjack
+hand grows one card at a time, and in Trio every player holds between five
+and nine cards while a dozen face-down cards lie on the table. Tables can
+seat from one to six players, and the action history can be a handful of
+bets or hundreds of revealed cards.
+
+Most learning systems for games use an input encoding and an output layer
+built for one game and one table size. The goal of this project is the
+opposite: \emph{one backbone that reads any of these games without
+modification}, so that new games can be added by writing only the game
+logic, and so that, in principle, one set of weights can be shared across
+games and across table sizes.
+
+\paragraph{Contributions.}
+\begin{itemize}
+  \item A game-agnostic observation interface and tokenisation
+        (\cref{sec:method-observations}): cards are factorised into rank and
+        suit, every card carries a zone, an owner and a slot, history events
+        carry the card they revealed and where it came from, and all seats
+        are relative to the observer, so the same weights handle
+        1 to 8 players.
+  \item A recursive transformer backbone (\cref{sec:method-backbone}) that
+        applies one small block repeatedly with input injection, decoupling
+        computation depth from parameter count, plus per-game adapters with
+        an action-embedding policy head.
+  \item A self-play PPO trainer with per-player credit assignment for any
+        number of players, value bootstrapping for long games, and a
+        behaviour-cloning stage for sparse-reward games
+        (\cref{sec:method-training}).
+  \item An evaluation on Kuhn Poker, Blackjack and Trio against exact
+        references where they exist: exact exploitability for Kuhn Poker
+        and an exact dynamic-programming optimum for Blackjack
+        (\cref{sec:results}), together with an ablation that identifies
+        which design decisions mattered for the memory-heavy game.
+\end{itemize}
+
+The rest of the report reviews background material (\cref{sec:background}),
+describes the method (\cref{sec:methodology}) and the experimental setup
+(\cref{sec:setup}), presents results (\cref{sec:results}) and discusses
+limitations and the question of adding tree search
+(\cref{sec:discussion}). The appendices give the Trio rules as
+implemented, all hyperparameters, a log of the defects found and fixed
+during the project, and reproduction instructions.

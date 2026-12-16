@@ -1,0 +1,179 @@
+\section{Methodology}
+\label{sec:methodology}
+
+\subsection{Environment interface}
+\label{sec:method-env}
+
+Every game implements one abstract class, \code{CardGameEnv}, with a
+gym-like interface: \code{reset}, \code{step(action)},
+\code{legal\_actions}, \code{current\_player} and, optionally,
+\code{observe(player)}, which returns the observation of any seat at any
+time. A step returns a reward \emph{for every player} as a dictionary
+$\{p: r_p\}$. Rewards may therefore arrive on another player's move (the
+opponent folds, a trio is taken by someone else), which the trainer must
+attribute correctly (\cref{sec:method-training}). Each game declares a fixed
+number of actions, a scalar-feature dimension and action names; illegal
+actions are masked.
+
+\subsection{Observations and tokenisation}
+\label{sec:method-observations}
+
+An \code{Observation} is the view of one seat and contains only
+variable-length lists:
+\begin{itemize}
+  \item \textbf{own hand}: the observer's private cards;
+  \item \textbf{public card tokens}: every other card the observer knows
+        exists, each with a \emph{zone} (table, face-down on the table,
+        face-down in a player's hand, revealed this turn, collected, \dots),
+        an \emph{owner} seat (or none) and a \emph{slot} (its position in
+        that zone);
+  \item \textbf{history events}: chronological actions with their actor,
+        optionally the card the event revealed and the owner and slot that
+        card came from;
+  \item a small per-game \textbf{scalar} vector, the number of players and
+        the legal actions.
+\end{itemize}
+
+\paragraph{Cards.} A card is a pair $(\text{rank},\text{suit})$ packed as
+$\text{rank}\cdot 8+\text{suit}$ (16 ranks, 8 suits), plus two special
+tokens, \code{PAD} and \code{HIDDEN} (a card that exists but whose face is
+unknown). The network embeds rank and suit separately,
+$e(c)=E_{\text{rank}}[\text{rank}(c)]+E_{\text{suit}}[\text{suit}(c)]$, so a
+standard deck, Kuhn's J/Q/K and Trio's suit-less cards 1--12 share one
+embedding space.
+
+\paragraph{Relative seats.} Environments report absolute seats; the collate
+function converts every seat $s$ seen by observer $o$ into
+$(s-o)\bmod n$, so index 0 is always ``me'' and 1 ``the next player''.
+Tables of different sizes can therefore be mixed in one batch, and the same
+weights play with 1 to 8 players. A unit test checks that the same
+situation seen from four different absolute seats yields identical outputs.
+
+\paragraph{Token sequence.} Each observation becomes
+\[
+  \texttt{[CLS]}\;\texttt{[META]}\;\texttt{[SCALARS]}\;
+  \underbrace{c_1\dots c_N}_{\text{card tokens}}\;
+  \underbrace{h_1\dots h_T}_{\text{event tokens}}
+\]
+with
+\begin{align*}
+  c_i &= e(\text{card}_i) + Z[\text{zone}_i] + O[\text{owner}_i] + S[\text{slot}_i] + \tau_{\text{card}},\\
+  h_j &= A_g[\text{action}_j] + R[\text{actor}_j] + e(\text{shown card}_j) + O[\text{owner}_j] + S[\text{slot}_j],
+\end{align*}
+where $A_g$ is the action-embedding table of game $g$ and $\tau$ are
+token-type embeddings. The \emph{same} owner and slot tables $O,S$ are used
+for cards and events, so an event ``a 7 was revealed from middle slot 3''
+and the face-down card at middle slot 3 share features that attention can
+match (\cref{sec:results-ablation} shows why this matters). Event order is
+encoded by running a GRU over the event tokens and adding its outputs
+(default), or by sinusoidal recency encodings. \code{[META]} carries a game
+embedding and a number-of-players embedding; \code{[SCALARS]} is a per-game
+linear projection of the scalar features. Only the most recent
+\code{max\_history}\,=\,256 events are kept.
+
+\subsection{Recursive transformer backbone}
+\label{sec:method-backbone}
+
+\begin{figure}[t]
+  \centering
+  \input{figures/architecture}
+  \caption{Architecture. Observations of any game are tokenised into one
+  variable-length sequence: global tokens (\texttt{[CLS]}, game and
+  number-of-players embedding, projected scalars), card tokens (rank + suit,
+  zone, relative owner, slot) and history-event tokens (action, relative
+  actor, shown card, its owner and slot, ordered by a GRU). One weight-tied
+  block is applied $K$ times with the input re-injected each time; the
+  \texttt{[CLS]} state $z$ feeds a value head and a policy head that scores
+  the game's action embeddings $A_g$.}
+  \label{fig:architecture}
+\end{figure}
+
+Let $x\in\mathbb{R}^{L\times d}$ be the layer-normalised token sequence and
+$B_\theta$ a block of $\ell$ transformer encoder layers (we use $\ell=2$,
+$d=128$, 4 heads, feed-forward width $4d$). The backbone computes
+\begin{equation}
+  h_0 = 0,\qquad h_{k+1} = B_\theta(h_k + x),\qquad k=0,\dots,K-1,
+\end{equation}
+with padding masked in attention (\cref{fig:architecture}). The same
+$\theta$ is used at every recursion, so the number of recursions $K$
+(default 4) sets the amount of computation independently of the parameter
+count (545k parameters in total), and can be increased at inference. The
+default layers are post-LN, which keeps $h_k$ bounded for any $K$; a pre-LN
+variant normalises once per recursion instead. Two optional mechanisms
+follow recent recursive models: \code{grad\_recursions}\,=\,$k$ runs the
+first $K-k$ recursions without gradients (as in TRM), and, at inference
+only, the loop stops early once the \texttt{[CLS]} state changes by less
+than a tolerance.
+
+\paragraph{Heads and game adapters.} With $z=\mathrm{LN}(h_K[\texttt{CLS}])$,
+\begin{equation}
+  \text{logit}(a) = \frac{(Wz)^\top A_g[a]}{\sqrt d} + b_g[a],\qquad
+  V(z) = \mathrm{MLP}(z),
+\end{equation}
+and illegal actions are masked before the softmax. The action embedding
+$A_g$ is shared between the policy head and the history events, so ``what
+this action means'' is learned once. Everything game-specific, namely $A_g$,
+$b_g$, the scalar projection and the game embedding, forms a
+\code{GameAdapter} of under 1\% of the parameters (3.7k of 546k for Trio). An agent can hold
+several adapters on one backbone, which is literal weight sharing across
+games.
+
+\subsection{Training}
+\label{sec:method-training}
+
+\paragraph{Self-play and credit assignment.} One shared policy plays every
+seat. The rollout collector keeps, per environment and per player, a
+pending reward that accumulates every reward that player receives,
+whoever moved. When the player acts again, or the episode ends, the pending
+reward is written into that player's previous transition together with the
+value of its new decision state (zero if terminal). Each transition thus
+carries exactly the reward its player received between two of its own
+decisions, and GAE is run independently on every (environment, episode,
+player) sub-trajectory, treating the other seats as part of the environment.
+
+\paragraph{Long games.} When a rollout batch ends mid-game, in-flight
+transitions are closed with the bootstrap value
+$V(\code{observe}(p))$; rewards that arrive afterwards but before $p$'s
+next decision are discarded rather than credited to that next decision (a
+defect found and fixed during the project, Appendix~\ref{app:engineering}).
+Games without \code{observe} are played to completion instead.
+
+\paragraph{PPO details.} Rollouts run in evaluation mode, and dropout is
+off, so that the log-probabilities stored during collection are exactly the
+ones recomputed in the update; a test enforces this. Advantages are
+normalised per batch; the loss adds value regression and an entropy bonus;
+the learning rate can be annealed linearly to zero, and an approximate-KL
+threshold can stop an update early.
+
+\paragraph{Behaviour cloning.} For Trio we first imitate a scripted
+player: it plays every seat, and we minimise
+\begin{equation}
+  \mathcal{L}_{\text{BC}} = -\log \pi_\theta(a^{\text{teacher}}\mid s)
+   + \tfrac12\big(V_\theta(s) - G\big)^2,
+\end{equation}
+where $G$ is the acting player's discounted return counted in its own
+decisions, i.e.\ the same target the PPO value head learns. The resulting
+checkpoint initialises PPO (\code{-{}-init-checkpoint}).
+
+\subsection{Evaluation tools}
+\label{sec:method-eval}
+
+\begin{itemize}
+  \item \textbf{Exact Kuhn exploitability}: the agent's policy is read at
+        all 12 information sets and both best responses are computed
+        exactly. The implementation is validated by obtaining NashConv
+        $=0$ and a first-player value of $-1/18$ for the whole analytical
+        equilibrium family, and $0.917$ for uniform play.
+  \item \textbf{Exact Blackjack optimum}: with an infinite shoe, the optimal
+        hit/stand policy and its value are computed by dynamic programming
+        over (total, soft ace, dealer up-card).
+  \item \textbf{Trio rule-based player}: a stateless player with perfect
+        memory that rebuilds, from the observation, the values of all
+        middle cards seen and each player's last revealed lowest and highest
+        card (forgetting them when a trio removes cards). It goes for the
+        value with the most reachable copies and otherwise explores unseen
+        cards at random. It wins 87--97\% of games against random players.
+  \item \textbf{Batched match play}: many games run in parallel and every
+        agent decision is batched into one forward pass; rewards are
+        credited to a seat whoever's move produced them.
+\end{itemize}

@@ -1,0 +1,52 @@
+\section{Engineering Log: Defects Found and Fixed}
+\label{app:engineering}
+
+Several defects were found by the test suite, by the diagnostics of
+\cref{sec:results}, or by inspection. We list them because each one would
+have silently biased results.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\linewidth}{lX}
+  \toprule
+  Defect & Effect and fix \\
+  \midrule
+  Evaluation dropped rewards on the opponent's move &
+    The agent's score only counted rewards on its own steps, so an opponent's
+    fold (a win) was lost. Rewards are now credited to the agent's seat
+    whoever moved; a test forces an opponent fold. \\
+  Dropout active during rollouts &
+    Stored log-probabilities came from a different random network than the
+    one used in the update, biasing the PPO ratio. Dropout defaults to 0 and
+    rollouts run in evaluation mode; a test checks exact agreement. \\
+  Late rewards after truncation &
+    With value bootstrapping, a reward arriving after a batch boundary was
+    credited to the player's \emph{next} decision. It is now discarded (it is
+    covered by the bootstrap value). The test was strengthened until it
+    failed without the fix. \\
+  Kuhn human play showed the opponent's card &
+    A per-viewer rendering (\code{render\_for}) hides private information. \\
+  Checkpoints did not store the architecture &
+    Checkpoints now include the backbone configuration, game specifications
+    and environment arguments. \\
+  Fixed 52-card vocabulary and absolute seats &
+    Replaced by factorised rank/suit cards and relative seats, which is what
+    makes the backbone game- and table-size-agnostic. \\
+  GPU memory spill &
+    With long variable-length Trio batches, PyTorch's caching allocator grew
+    until Windows spilled GPU memory into system RAM and training slowed
+    about 7$\times$. A per-process memory cap keeps it in budget. \\
+  Slow collate &
+    Building one tensor per row dominated CPU time; padded lists are now
+    converted in one call (5.6$\times$ faster, byte-identical output). \\
+  Truncated back-propagation through recursions &
+    Not a bug but a harmful default for this setting: see
+    \cref{sec:results-ablation}. The default is now full back-propagation. \\
+  \bottomrule
+\end{tabularx}
+\end{table}
+
+A further experimental slip worth recording: the first per-update KL check
+in a test compared against a buffer that was no longer on-policy, which made
+the test flaky; it was corrected to measure the KL \emph{before} updating.

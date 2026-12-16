@@ -1,0 +1,12 @@
+run,label,iteration,reward_vs_random,reward_vs_heuristic,win_vs_heuristic
+trio_lr1e-4,"PPO from scratch, lr 1e-4, truncated backprop",100,0.1867,-0.595,0.0
+trio_lr1e-4,"PPO from scratch, lr 1e-4, truncated backprop",200,0.1779,-0.598,0.0
+trio3,"PPO from scratch, lr 3e-4, truncated backprop",100,0.1237,-0.626,0.0
+trio_ft,"imitation + PPO fine-tune, full backprop",50,1.555,0.127,0.33
+trio_ft,"imitation + PPO fine-tune, full backprop",100,1.5489,0.302,0.41
+trio_ft,"imitation + PPO fine-tune, full backprop",150,1.5441,0.308,0.4
+trio_ft,"imitation + PPO fine-tune, full backprop",200,1.5486,0.327,0.42
+trio_ft,"imitation + PPO fine-tune, full backprop",250,1.5704,0.44,0.47
+trio_ft,"imitation + PPO fine-tune, full backprop",300,1.5724,0.518,0.5
+trio_ft,"imitation + PPO fine-tune, full backprop",350,1.5702,0.405,0.46
+trio_ft,"imitation + PPO fine-tune, full backprop",400,1.5668,0.488,0.47

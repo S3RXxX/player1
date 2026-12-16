@@ -1,0 +1,31 @@
+% Filled in from runs/eval_trio_*.json (unshaped reward, 400 games per table size).
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{lcccc}
+  \toprule
+  & \multicolumn{4}{c}{players} \\
+  \cmidrule(lr){2-5}
+  Agent & 3 & 4 & 5 & 6 \\
+  \midrule
+  \multicolumn{5}{l}{\emph{average reward vs.\ random players (max 1)}} \\
+  imitation only & 0.95 & 0.94 & 0.94 & 0.94 \\
+  imitation + PPO & 0.99 & 0.98 & 0.97 & 0.96 \\
+  \midrule
+  \multicolumn{5}{l}{\emph{win rate vs.\ rule-based players (fair share $1/n$)}} \\
+  fair share & 0.33 & 0.25 & 0.20 & 0.17 \\
+  imitation only & 0.31 & 0.20 & 0.14 & 0.14 \\
+  imitation + PPO & \textbf{0.68} & \textbf{0.52} & \textbf{0.37} & \textbf{0.29} \\
+  \midrule
+  \multicolumn{5}{l}{\emph{average reward vs.\ rule-based players (parity 0)}} \\
+  imitation only & $-0.04$ & $-0.07$ & $-0.08$ & $-0.03$ \\
+  imitation + PPO & \textbf{0.52} & \textbf{0.36} & \textbf{0.22} & \textbf{0.14} \\
+  \bottomrule
+\end{tabular}
+\caption{Trio agents evaluated with the true (unshaped) reward, 400 games
+per cell (standard error of a win rate $\le0.025$). ``Imitation + PPO'' is
+the checkpoint with the best training-time evaluation (iteration 300); the
+final checkpoint (iteration 400) scores within 0.04 of it in every cell.
+Draws (300-turn cap) occurred in under 1\% of games.}
+\label{tab:trio}
+\end{table}

@@ -32,8 +32,9 @@ Actions (fixed size, independent of the number of players; seats are
     12 + j  flip middle card j  (j = 0..8)
 
 Rewards (zero-sum): winner +1, every other player -1/(n-1); draw 0 for all.
-`trio_reward` adds an optional shaping bonus to the player who takes a trio
-(off by default; it breaks zero-sum).
+`trio_reward` > 0 adds a zero-sum shaping bonus for every trio taken: the
+taker gets +trio_reward, everybody else -trio_reward/(n-1). Off by default;
+useful early in training, when random play almost never finishes a game.
 """
 
 import random
@@ -118,6 +119,7 @@ class TrioEnv(CardGameEnv):
         self.history_actors: List[int] = []
         self.history_cards: List[int] = []
         self.history_owners: List[int] = []
+        self.history_slots: List[int] = []
         self.done = False
         self.winner: Optional[int] = None
         return self._make_obs(self.turn)
@@ -168,6 +170,7 @@ class TrioEnv(CardGameEnv):
         self.history_actors.append(actor)
         self.history_cards.append(trio_card(value))
         self.history_owners.append(source)
+        self.history_slots.append(idx)
 
         first = self.revealed[0][0]
         if value != first:
@@ -177,7 +180,9 @@ class TrioEnv(CardGameEnv):
             info["event"] = "trio"
             info["trio_value"] = value
             self._take_trio(actor, value)
-            rewards[actor] += self.trio_reward
+            if self.trio_reward:
+                for p in range(n):
+                    rewards[p] += self.trio_reward if p == actor else -self.trio_reward / (n - 1)
             if value == WINNING_VALUE or len(self.collected[actor]) >= TRIOS_TO_WIN:
                 self.done = True
                 self.winner = actor
@@ -275,6 +280,7 @@ class TrioEnv(CardGameEnv):
             history_actors=list(self.history_actors),
             history_cards=list(self.history_cards),
             history_owners=list(self.history_owners),
+            history_slots=list(self.history_slots),
             scalars=scalars,
             legal_actions=self.legal_actions() if p == self.turn and not self.done else [],
             game=self.name,

@@ -1,0 +1,50 @@
+\section{Trio Rules as Implemented}
+\label{app:trio}
+
+\paragraph{Cards and deal.} 36 cards numbered 1--12, three copies of each.
+Hands are kept sorted from lowest to highest.
+
+\begin{center}
+\small
+\begin{tabular}{ccc}
+  \toprule
+  Players & Cards per hand & Face-down cards in the middle \\
+  \midrule
+  3 & 9 & 9 \\ 4 & 7 & 8 \\ 5 & 6 & 6 \\ 6 & 5 & 6 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+\paragraph{Turn.} The current player reveals cards one at a time. Each
+reveal is either (a) asking any player, including oneself, for their
+\emph{lowest} or \emph{highest} card that is not already face-up this turn,
+or (b) flipping one face-down middle card. As soon as a revealed card
+differs from the first card revealed this turn, the turn fails: all
+revealed cards go back (into their hands or face-down in the middle) and
+play passes on. Three identical cards form a trio: they are removed and
+placed in front of the player, and play passes on. All reveals are public.
+
+\paragraph{End.} A player who collects three trios, or the trio of 7s, wins
+immediately. After 300 turns the game is a draw. These are the ``simple''
+victory conditions; the ``spicy'' variant (two linked trios) is not
+implemented.
+
+\paragraph{Actions.} $2k$ and $2k{+}1$ ask the player $k$ seats after the
+actor ($k=0,\dots,5$) for their lowest and highest card; $12+j$ flips
+middle card $j$ ($j=0,\dots,8$).
+
+\paragraph{Rewards.} The winner receives $+1$ and every other player
+$-1/(n-1)$; a draw gives 0. Optionally, a zero-sum shaping bonus gives
+$+\beta$ to a player who takes a trio and $-\beta/(n-1)$ to everybody else;
+training used $\beta=0.2$, and all evaluations in \cref{sec:results} use the
+unshaped reward unless marked otherwise.
+
+\paragraph{Observation.} Own hand (with slots); other players' unrevealed
+cards as \code{HIDDEN} tokens with owner and slot; cards revealed this turn
+with their face, owner and slot; remaining middle cards as \code{HIDDEN}
+tokens with their slot; collected trios; every past reveal as an event with
+actor, card, owner and slot; six scalars (number of players, own and best
+opponent trio counts, reveals this turn, turn counter, own hand size).
+
+\paragraph{Assumptions to confirm.} Turn passes after a trio is taken;
+no two-player variant; the 300-turn cap.

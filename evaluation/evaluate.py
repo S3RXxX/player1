@@ -15,7 +15,7 @@ Numerical evaluation.
 import argparse
 import random
 from collections import defaultdict
-from typing import Callable
+from typing import Callable, Dict, List, Tuple
 
 import torch
 
@@ -24,69 +24,110 @@ from model.agent import PPOAgent
 
 
 @torch.no_grad()
+def play_batched(env_factory: Callable[[], CardGameEnv], num_episodes: int, seat_policies,
+                 device, deterministic: bool = False, num_envs: int = 64,
+                 max_steps: int = 100_000) -> List[Tuple[Dict[int, float], int]]:
+    """Play `num_episodes` games, `num_envs` at a time, batching every agent
+    decision into one forward pass per agent.
+
+    seat_policies(episode_index, num_players) -> (list of per-seat policies,
+    focus seat); a policy is an agent (anything with `.act`) or None for
+    uniform random. Returns [(episode returns {seat: reward}, focus seat)].
+    """
+    envs = [env_factory() for _ in range(min(num_envs, num_episodes))]
+    state = [None] * len(envs)          # (episode idx, obs, policies, focus, returns, steps)
+    results = []
+    next_ep = 0
+
+    def start(i):
+        nonlocal next_ep
+        if next_ep >= num_episodes:
+            state[i] = None
+            return
+        obs = envs[i].reset()
+        policies, focus = seat_policies(next_ep, envs[i].num_players)
+        state[i] = [next_ep, obs, policies, focus, {}, 0]
+        next_ep += 1
+
+    def apply(i, action):
+        st = state[i]
+        result = envs[i].step(action)
+        for p, r in result.rewards.items():
+            st[4][p] = st[4].get(p, 0.0) + r
+        st[5] += 1
+        if result.done or st[5] >= max_steps:
+            results.append((st[4], st[3]))
+            start(i)
+        else:
+            st[1] = result.obs
+
+    for i in range(len(envs)):
+        start(i)
+    while any(st is not None for st in state):
+        groups: Dict[int, Tuple[object, List[int]]] = {}
+        for i, st in enumerate(state):
+            if st is None:
+                continue
+            pol = st[2][envs[i].current_player()]
+            if pol is None:
+                apply(i, random.choice(envs[i].legal_actions()))
+            else:
+                groups.setdefault(id(pol), (pol, []))[1].append(i)
+        for pol, idxs in groups.values():
+            actions, _, _ = pol.act([state[i][1] for i in idxs], device=device,
+                                    deterministic=deterministic)
+            for i, a in zip(idxs, actions.tolist()):
+                apply(i, int(a))
+    return results
+
+
+def _set_eval(*agents):
+    modes = [a.training for a in agents]
+    for a in agents:
+        a.eval()
+    return modes
+
+
+def _restore(agents, modes):
+    for a, m in zip(agents, modes):
+        a.train(m)
+
+
+@torch.no_grad()
 def evaluate_vs_random(agent: PPOAgent, env_factory: Callable[[], CardGameEnv],
                        num_episodes: int, device, deterministic: bool = False,
-                       max_steps: int = 100_000) -> float:
-    was_training = agent.training
-    agent.eval()
-    env = env_factory()
-    total = 0.0
-    for ep in range(num_episodes):
-        obs = env.reset()
-        agent_seat = ep % max(env.num_players, 1)
-        ep_reward = 0.0
-        for _ in range(max_steps):
-            player = env.current_player()
-            if player == agent_seat:
-                a, _, _ = agent.act([obs], device=device, deterministic=deterministic)
-                action = int(a.item())
-            else:
-                action = random.choice(env.legal_actions())
-            result = env.step(action)
-            # rewards can land on another seat's move (e.g. the opponent folds)
-            ep_reward += result.rewards.get(agent_seat, 0.0)
-            if result.done:
-                break
-            obs = result.obs
-        total += ep_reward
-    agent.train(was_training)
-    return total / num_episodes
+                       num_envs: int = 64, max_steps: int = 100_000) -> float:
+    """Agent in one seat (rotating each episode), uniform random elsewhere.
+    Rewards are counted whoever's move produced them."""
+    modes = _set_eval(agent)
+
+    def seats(ep, n):
+        focus = ep % n
+        return [agent if s == focus else None for s in range(n)], focus
+
+    res = play_batched(env_factory, num_episodes, seats, device, deterministic, num_envs, max_steps)
+    _restore([agent], modes)
+    return sum(r.get(f, 0.0) for r, f in res) / num_episodes
 
 
 @torch.no_grad()
 def evaluate_vs_agent(agent_a: PPOAgent, agent_b: PPOAgent, env_factory: Callable[[], CardGameEnv],
-                      num_episodes: int, device, max_steps: int = 100_000) -> dict:
-    modes = (agent_a.training, agent_b.training)
-    agent_a.eval()
-    agent_b.eval()
-    wins = draws = losses = 0
-    total_a = 0.0
-    env = env_factory()
-    for ep in range(num_episodes):
-        obs = env.reset()
-        assert env.num_players >= 2, "evaluate_vs_agent needs at least 2 players"
-        a_seat = ep % env.num_players
-        ret_a = 0.0
-        for _ in range(max_steps):
-            acting = agent_a if env.current_player() == a_seat else agent_b
-            a, _, _ = acting.act([obs], device=device)
-            result = env.step(int(a.item()))
-            ret_a += result.rewards.get(a_seat, 0.0)
-            if result.done:
-                break
-            obs = result.obs
-        total_a += ret_a
-        if ret_a > 0:
-            wins += 1
-        elif ret_a < 0:
-            losses += 1
-        else:
-            draws += 1
-    agent_a.train(modes[0])
-    agent_b.train(modes[1])
+                      num_episodes: int, device, num_envs: int = 64,
+                      max_steps: int = 100_000) -> dict:
+    """Agent A in one seat (rotating), agent B in every other seat."""
+    modes = _set_eval(agent_a, agent_b)
+
+    def seats(ep, n):
+        assert n >= 2, "evaluate_vs_agent needs at least 2 players"
+        focus = ep % n
+        return [agent_a if s == focus else agent_b for s in range(n)], focus
+
+    res = play_batched(env_factory, num_episodes, seats, device, False, num_envs, max_steps)
+    _restore([agent_a, agent_b], modes)
+    rets = [r.get(f, 0.0) for r, f in res]
     n = num_episodes
-    return {"win_rate": wins / n, "draw_rate": draws / n, "loss_rate": losses / n,
-            "avg_reward": total_a / n}
+    return {"win_rate": sum(x > 0 for x in rets) / n, "draw_rate": sum(x == 0 for x in rets) / n,
+            "loss_rate": sum(x < 0 for x in rets) / n, "avg_reward": sum(rets) / n}
 
 
 @torch.no_grad()

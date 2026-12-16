@@ -10,7 +10,9 @@ Every observation becomes one sequence:
 
 * card tokens   = card(rank, suit | PAD | HIDDEN) + zone + relative owner + slot
 * event tokens  = action (game adapter table) + relative actor + shown card
-                  + relative owner of that card; ordered either by a GRU run
+                  + relative owner and slot of that card (the same owner/slot
+                  embeddings as card tokens, so an event can be matched with the
+                  card it revealed); ordered either by a GRU run
                   over the history (default, `history_encoder="gru"`) or by
                   sinusoidal recency positions (`"positional"`)
 * META          = game embedding + number-of-players embedding
@@ -33,6 +35,9 @@ Tiny Recursive Model, TRM):
   more "thinking" for the same weights, and can be raised at inference.
 * `grad_recursions` = k backpropagates only through the last k recursions
   (earlier ones run under no_grad), as TRM does, to keep memory flat.
+  Caution: TRM pairs this with deep supervision; without it, on Trio,
+  k=2 of 4 cut imitation accuracy from ~0.7 to ~0.3, so the default is
+  full backprop.
 * `halt_tol` optionally stops early at inference once the [CLS] state has
   converged (relative change < tol).
 
@@ -75,6 +80,8 @@ class BackboneConfig:
     max_history: Optional[int] = 256  # keep only the last N events (None = all)
     max_slots: int = 32
     halt_tol: Optional[float] = None  # inference-only early stop
+    amp: bool = False               # bf16 autocast for the transformer core (CUDA only)
+    norm: str = "post"              # "post": post-LN layers | "pre": pre-LN layers + LayerNorm per recursion
 
     def to_dict(self):
         return asdict(self)
@@ -137,15 +144,20 @@ class RecursiveTransformer(nn.Module):
         self.layers = nn.ModuleList([
             nn.TransformerEncoderLayer(
                 d_model=d, nhead=cfg.n_heads, dim_feedforward=d * cfg.ff_mult,
-                dropout=cfg.dropout, activation="gelu", batch_first=True, norm_first=False,
+                dropout=cfg.dropout, activation="gelu", batch_first=True,
+                norm_first=(cfg.norm == "pre"),
             )
             for _ in range(cfg.layers_per_block)
         ])
+        assert cfg.norm in ("post", "pre")
+        # pre-LN layers leave the residual stream unnormalised: normalise once per
+        # recursion so the looped state cannot grow with the number of recursions
+        self.block_norm = nn.LayerNorm(d) if cfg.norm == "pre" else None
 
     def _block(self, z: torch.Tensor, pad_mask: torch.Tensor) -> torch.Tensor:
         for layer in self.layers:
             z = layer(z, src_key_padding_mask=pad_mask)
-        return z
+        return self.block_norm(z) if self.block_norm is not None else z
 
     def forward(self, x: torch.Tensor, pad_mask: torch.Tensor,
                 n_recursions: Optional[int] = None, grad_recursions: Optional[int] = None,
@@ -213,8 +225,10 @@ class CardGameBackbone(nn.Module):
 
     def _event_tokens(self, b: Batch, adapter: GameAdapter) -> torch.Tensor:
         acts = b.hist_actions.clamp(0, adapter.num_actions - 1)
+        slots = b.hist_slots.clamp(0, self.cfg.max_slots - 1)
         tok = (adapter.action_emb(acts) + self.actor_emb(b.hist_actors)
-               + self.card_emb(b.hist_cards) + self.owner_emb(b.hist_owners))
+               + self.card_emb(b.hist_cards) + self.owner_emb(b.hist_owners)
+               + self.slot_emb(slots))
         if self.cfg.history_encoder == "gru":
             lengths = b.hist_lengths.clamp(min=1).cpu()
             packed = pack_padded_sequence(tok, lengths, batch_first=True, enforce_sorted=False)
@@ -244,11 +258,15 @@ class CardGameBackbone(nn.Module):
     def forward(self, b: Batch, adapter: GameAdapter, n_recursions: Optional[int] = None,
                 halt_tol: Optional[float] = None, return_trajectory: bool = False):
         """Returns (masked logits (B, A), value (B,), info dict)."""
-        x, valid = self.tokenize(b, adapter)
-        h, info = self.core(x, ~valid, n_recursions=n_recursions,
-                            halt_tol=halt_tol if halt_tol is not None else self.cfg.halt_tol,
-                            return_trajectory=return_trajectory)
-        state = self.out_norm(h[:, 0])
+        use_amp = self.cfg.amp and b.card_ids.is_cuda
+        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
+            x, valid = self.tokenize(b, adapter)
+            h, info = self.core(x, ~valid, n_recursions=n_recursions,
+                                halt_tol=halt_tol if halt_tol is not None else self.cfg.halt_tol,
+                                return_trajectory=return_trajectory)
+        if "trajectory" in info:
+            info["trajectory"] = info["trajectory"].float()
+        state = self.out_norm(h[:, 0].float())   # heads stay in float32
         q = self.policy_query(state)
         logits = q @ adapter.action_emb.weight.t() / math.sqrt(q.size(-1)) + adapter.action_bias
         logits = logits.masked_fill(~b.legal_action_mask, torch.finfo(logits.dtype).min)

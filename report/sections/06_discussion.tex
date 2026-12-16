@@ -1,0 +1,115 @@
+\section{Discussion}
+\label{sec:discussion}
+
+\subsection{What the three games say about the backbone}
+
+The same architecture, with no game-specific code beyond an environment
+class and a 1\% adapter, reached the exact optimum on Blackjack, learned
+exact best responses in Kuhn Poker, and, once trained with enough signal,
+beat a perfect-memory rule-based Trio player at four table sizes with a
+single set of weights. The tokenisation did what it was
+designed for: hand sizes from 1 to 9 cards, 0 to 36 public tokens, histories
+from 0 to 256 events and 1 to 6 players all went through the same code path,
+and the invariance tests (padding, seat relativity) hold exactly.
+
+\subsection{Why Kuhn Poker does not converge}
+
+The best-response experiment rules out an implementation problem: against a
+fixed opponent, PPO finds the exact best response within 25 iterations. The
+non-convergence in self-play is the well-known cycling of policy-gradient
+dynamics in zero-sum games: each player's improvement step is a best-response
+direction against a moving target, and the joint dynamics rotate around the
+equilibrium rather than descend into it. Entropy regularisation (which equals
+mirror descent towards a uniform magnet \citep{sokota2023mmd}) and learning
+rate decay damped the oscillation but did not remove it at our budget. A
+contributing mechanical factor is that Adam takes roughly learning-rate-sized
+steps even when gradients become small, so a constant learning rate cannot
+settle. Methods with convergence guarantees target either the \emph{average}
+policy (fictitious play, NFSP \citep{heinrich2016nfsp}, CFR
+\citep{zinkevich2007cfr}) or a carefully balanced regularised update (MMD with
+annealed temperature and step size). Kuhn Poker is the right place to test
+them, because exploitability can be computed exactly.
+
+\subsection{What mattered for Trio}
+
+\paragraph{Signal before architecture.} Random play almost never finishes a
+Trio game (96\% of games reach the turn cap), so PPO from scratch starts
+with nearly no reward. Imitation of a scripted player removed this
+bottleneck, and the subsequent PPO fine-tune clearly surpassed the teacher,
+even though it trained only against copies of itself and never against the
+rule-based player.
+
+\paragraph{Truncated back-propagation through recursions.}
+Back-propagating through only the last two of four recursions, the trick
+that keeps TRM's memory flat, cut imitation accuracy from 0.77 to 0.28. In
+TRM the truncation is paired with deep supervision: the model is trained to
+improve its answer at every supervision step, so early recursions receive a
+learning signal through later steps. Without deep supervision, the early
+recursions, the only ones that can build multi-step relations such as
+``this event revealed that card'', are effectively frozen. Truncation
+should only be combined with a per-recursion loss.
+
+\paragraph{Binding memories to locations.} Event tokens originally knew the
+action (``flip middle card 3'') but not the slot as the table tokens encode
+it, so the network had to learn, for every slot separately, that the action
+embedding of ``flip 3'' refers to the table token with slot embedding 3.
+Sharing owner and slot embeddings between events and card tokens makes the
+correspondence a direct feature match for attention. It is a generic
+improvement: any game in which cards move between visible and hidden
+locations benefits.
+
+\paragraph{Data and recursion depth.} With a fixed number of gradient steps,
+the recursion depth made no measurable difference between 1 and 4, and 8
+recursions with truncated gradients was clearly worse. Neither pre-LN nor
+warm-up mattered at this scale. The large jump came from more data and more
+steps (0.30 to 0.65 validation agreement from 500 to 1\,500 games). The
+recursive design has therefore not yet shown an advantage over a plain
+shallow transformer on these games; it remains an open question whether more
+recursions help once the model is trained to convergence on harder
+inference, or with test-time extra recursions.
+
+\subsection{Would tree search help?}
+\label{sec:discussion-search}
+
+A natural extension is AlphaZero-style search \citep{silver2018alphazero}
+with the recursive transformer as the leaf evaluator. For these games we
+expect it to matter only in Trio, and only in a specific form:
+\begin{itemize}
+  \item Kuhn Poker and Trio have hidden information, so vanilla MCTS would
+        have to search over sampled \emph{determinisations} of the hidden
+        cards. Determinised search suffers from strategy fusion and cannot
+        represent the deliberately mixed strategies that poker requires
+        \citep{cowling2012ismcts}. Sound search for imperfect-information
+        games (ReBeL \citep{brown2020rebel}) reasons over public belief
+        states and is considerably more complex.
+  \item Blackjack is already solved by the network, and Kuhn Poker's
+        problem is equilibrium finding, which search does not fix.
+  \item In Trio a turn has at most three reveals, so a shallow expectimax
+        over the current turn, with hidden cards sampled consistently with
+        all public information, the policy head as prior and the value head
+        at the end of the turn, is cheap and could add tactical precision.
+        It requires a per-game ``sample a consistent hidden state''
+        function, the one piece that is not game-agnostic.
+\end{itemize}
+Since self-play throughput is already the bottleneck on a laptop GPU, search
+during training would slow learning by one to two orders of magnitude. The
+recommended order is to apply search only at play time on top of a trained
+network and measure whether it beats the network alone; the recursive
+backbone's own compute knob (more recursions at inference) should be
+measured alongside.
+
+\subsection{Limitations}
+
+\begin{itemize}
+  \item Single seed per configuration and modest evaluation sizes; small
+        differences are within noise.
+  \item The multi-game capability (one backbone, several adapters) is
+        implemented and unit-tested but was not trained jointly here.
+  \item Trio uses the simple victory mode, a 300-turn cap and our reading of
+        the rules (Appendix~\ref{app:trio}); results depend on the quality of a
+        single teacher.
+  \item Only the last 256 events are kept; long Trio games can exceed this,
+        so very old reveals are forgotten.
+  \item The Trio opponent pool for evaluation is limited to random and one
+        rule-based player.
+\end{itemize}

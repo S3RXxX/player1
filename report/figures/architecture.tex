@@ -1,0 +1,51 @@
+\begin{tikzpicture}[
+    font=\footnotesize,
+    box/.style={draw, rounded corners=2pt, minimum height=6mm, inner sep=3pt, align=center},
+    tok/.style={draw, minimum width=6.5mm, minimum height=5mm, inner sep=1pt, font=\scriptsize},
+    arr/.style={-{Latex[length=2mm]}, thick},
+  ]
+  % ---- token row ----
+  \node[tok, fill=gray!25] (cls) {CLS};
+  \node[tok, fill=gray!15, right=1pt of cls] (meta) {META};
+  \node[tok, fill=gray!15, right=1pt of meta] (sc) {SCAL};
+  \node[tok, fill=blue!15, right=5pt of sc] (c1) {$c_1$};
+  \node[tok, fill=blue!15, right=1pt of c1] (c2) {$c_2$};
+  \node[right=1pt of c2] (cd) {$\cdots$};
+  \node[tok, fill=blue!15, right=1pt of cd] (cn) {$c_N$};
+  \node[tok, fill=orange!20, right=5pt of cn] (h1) {$h_1$};
+  \node[right=1pt of h1] (hd) {$\cdots$};
+  \node[tok, fill=orange!20, right=1pt of hd] (ht) {$h_T$};
+
+  % ---- group labels under the tokens ----
+  \node[below=1mm of meta, font=\scriptsize, gray!50!black] {global};
+  \node[below=1mm of cd, font=\scriptsize, blue!60!black] {card tokens};
+  \node[below=1mm of hd, font=\scriptsize, orange!60!black] {event tokens};
+
+  % ---- observation ----
+  \coordinate (mid) at ($(cls.south west)!0.5!(ht.south east)$);
+  \node[box, below=9mm of mid, fill=green!8] (obs)
+     {Observation of any game and table size};
+  \draw[arr] (obs.north) -- ([yshift=-5mm]mid) node[midway, right, font=\scriptsize] {tokenise};
+
+  % ---- input brace ----
+  \draw[decorate, decoration={brace, amplitude=4pt}, thick]
+      ([yshift=2pt]cls.north west) -- ([yshift=2pt]ht.north east)
+      node[midway, above=5pt] (xlab) {$x$ \;(layer-normalised tokens)};
+
+  % ---- recursion ----
+  \node[circle, draw, inner sep=1pt, above=5mm of xlab] (plus) {$+$};
+  \draw[arr] (xlab) -- (plus);
+  \node[box, above=5mm of plus, minimum width=58mm, fill=yellow!15] (block)
+     {shared block $B_\theta$: $\ell$ transformer layers};
+  \draw[arr] (plus) -- (block);
+  \draw[arr] (block.east) -- ++(5mm,0) coordinate (r) |- (plus.east)
+      node[pos=0.75, below, font=\scriptsize] {$h_{k+1}$, repeated $K$ times};
+
+  % ---- heads ----
+  \node[box, above right=4mm and 16mm of block.east, fill=red!8, anchor=west] (pol)
+      {policy: $(Wz)^{\top}A_g[a]/\sqrt{d}$\\ masked softmax};
+  \node[box, below=3mm of pol.south west, anchor=north west, fill=red!8] (val) {value $V(z)$};
+  \draw[arr] ([xshift=5mm]block.east) -- ++(6mm,0) coordinate (s) |- (pol.west)
+      node[pos=0.1, left, font=\scriptsize] {$z$};
+  \draw[arr] (s) |- (val.west);
+\end{tikzpicture}

@@ -157,9 +157,9 @@ class _AlwaysBet:
         return self
 
     def act(self, obs_list, device, deterministic=False):
-        o = obs_list[0]
-        a = 1 if 1 in o.legal_actions else 2
-        return torch.tensor([a]), torch.zeros(1), torch.zeros(1)
+        a = [1 if 1 in o.legal_actions else 2 for o in obs_list]
+        n = len(a)
+        return torch.tensor(a), torch.zeros(n), torch.zeros(n)
 
 
 def test_evaluate_counts_rewards_landing_on_opponent_turn(monkeypatch, device):
@@ -168,6 +168,10 @@ def test_evaluate_counts_rewards_landing_on_opponent_turn(monkeypatch, device):
     monkeypatch.setattr(random, "choice", lambda seq: seq[-1])   # [CALL, FOLD] -> FOLD
     score = evaluate_vs_random(_AlwaysBet(), lambda: KuhnPokerEnv(), num_episodes=1, device=device)
     assert score == 1.0
+    # many episodes, batched: seat 0 always wins +1 by fold; seat 1 faces BET from the
+    # "random" player (patched to BET) and always calls -> showdown worth +-2
+    score = evaluate_vs_random(_AlwaysBet(), lambda: KuhnPokerEnv(), num_episodes=400, device=device)
+    assert 0.5 - 0.5 < score < 0.5 + 0.5          # expectation 0.5 * 1 + 0.5 * 0
 
 
 def test_evaluate_vs_agent_multiplayer(device):

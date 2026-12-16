@@ -83,6 +83,7 @@ def test_collate_relative_seats():
         history_actions=[1, 0, 1], history_actors=[2, 3, 1],
         history_owners=[0, NO_OWNER, 2],
         history_cards=[make_card(2, 2), PAD_CARD, make_card(3, 3)],
+        history_slots=[4, 0, 2],
         scalars=[], legal_actions=[0],
     )
     b = collate_observations([obs], num_actions=2, scalar_dim=0)
@@ -92,6 +93,7 @@ def test_collate_relative_seats():
     assert b.card_owners.tolist() == [[0, 1, 2, REL_NO_OWNER]]
     assert b.hist_actors.tolist() == [[0, 1, 3]]
     assert b.hist_owners.tolist() == [[2, REL_NO_OWNER, 0]]
+    assert b.hist_slots.tolist() == [[4, 0, 2]]
     assert b.num_players.tolist() == [4]
     assert REL_NO_OWNER == MAX_PLAYERS
 

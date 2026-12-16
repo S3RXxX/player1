@@ -1,0 +1,30 @@
+\begin{abstract}
+We present a single neural network backbone for turn-based card games that
+differ in deck, hand size, history length, action space and number of
+players. Every observation is turned into a variable-length sequence of
+\emph{card tokens} and \emph{history-event tokens} whose seats are expressed
+relative to the acting player, and the sequence is processed by a
+\emph{recursive} (weight-tied, looped) transformer. Only a small adapter
+(action embeddings, a scalar projection and a game embedding) is
+game-specific, so the same weights can host several games. Agents are trained
+by self-play Proximal Policy Optimization (PPO) with per-player credit
+assignment, and, for games where rewards are too sparse for PPO from scratch,
+by behaviour cloning followed by PPO fine-tuning.
+
+We evaluate on three games chosen to stress different parts of the
+architecture: Kuhn Poker (hidden information, mixed equilibria), Blackjack
+(growing hands, a single agent against a scripted dealer) and Trio (3--6
+players, a memory game with hundreds of events per game). On Blackjack the
+agent matches the exactly computed optimal policy ($-0.047$ per hand). On
+Kuhn Poker, PPO computes exact best responses but self-play cycles around
+the equilibrium; the best policy reaches an exploitability of $0.12$
+(uniform play: $0.46$). On Trio, PPO from scratch learns slowly; imitating a
+rule-based player brings the network close to the teacher, and 400
+iterations of self-play PPO fine-tuning then produce an agent that wins
+$68\%$, $52\%$, $37\%$ and $29\%$ of games against rule-based opponents at
+3, 4, 5 and 6 players, about twice the fair share, with one set of weights. Two findings were decisive for Trio:
+truncating back-propagation to the last recursions, as done in recent
+recursive models, severely hurt learning without deep supervision, and
+history events must carry the \emph{location} of the card they reveal so
+that attention can bind memories to the cards on the table.
+\end{abstract}

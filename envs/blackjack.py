@@ -65,6 +65,7 @@ class BlackjackEnv(CardGameEnv):
         self.history_actions: List[int] = []
         self.history_actors: List[int] = []
         self.history_cards: List[int] = []
+        self.history_slots: List[int] = []
         self.done = False
         return self._make_obs()
 
@@ -85,6 +86,7 @@ class BlackjackEnv(CardGameEnv):
             card = self._draw()
             self.player_hand.append(card)
             self.history_cards.append(card)
+            self.history_slots.append(len(self.player_hand) - 1)
             total, _ = hand_value(self.player_hand)
             if total > 21:
                 self.done = True
@@ -93,6 +95,7 @@ class BlackjackEnv(CardGameEnv):
             return StepResult(obs=self._make_obs(), rewards={0: 0.0}, done=False)
 
         self.history_cards.append(PAD_CARD)
+        self.history_slots.append(0)
         self._play_dealer()
         reward, result = self._settle()
         self.done = True
@@ -136,6 +139,7 @@ class BlackjackEnv(CardGameEnv):
             history_actions=list(self.history_actions),
             history_actors=list(self.history_actors),
             history_cards=list(self.history_cards),
+            history_slots=list(self.history_slots),
             scalars=scalars,
             legal_actions=self.legal_actions(),
             game=self.name,

@@ -1,0 +1,181 @@
+\section{Results}
+\label{sec:results}
+
+\subsection{Sanity checks}
+
+\paragraph{Environments.} In 2\,000 random Trio games across table sizes,
+card conservation, sorted hands, legal-move consistency and zero-sum
+rewards held at every step. Random play almost never finishes a game:
+96\% of games reach the 300-turn cap (about 600 decisions), which already
+predicts the reward-sparsity problem of \cref{sec:results-trio}.
+
+\paragraph{PPO computes best responses.} Freezing player~1 of Kuhn Poker to
+a uniform policy turns the game into a single-agent problem whose optimal
+value is exactly $0.5$. PPO reaches $0.4997$ within 25 iterations and
+stays there, which validates rollouts, credit assignment, GAE and the
+update end to end.
+
+\subsection{Blackjack}
+\label{sec:results-blackjack}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.62\linewidth]{blackjack_ev.pdf}
+  \caption{Blackjack: expected reward per hand during training (20\,000
+  evaluation hands per point, standard error $\approx0.007$) against the
+  exact optimum and two simple policies.}
+  \label{fig:blackjack}
+\end{figure}
+
+The agent reaches the optimum (\cref{fig:blackjack}). The final evaluation
+gives $-0.0467$ per hand over 20\,000 hands, and re-evaluated with the final
+code $-0.038\pm0.005$ over 40\,000 hands, both consistent with the exact
+optimum of $-0.0466$. Its decisions agree with the optimal action in 96.2\%
+of visited states; the disagreements are near-ties (hard 16 against a 7 or
+10, hard 12--13 against a 2--4) and cost $0.002$ per decision on average.
+An earlier run with a 3$\times$ smaller learning rate and two-thirds fewer
+updates stalled at $-0.12$, standing on hard 12--16 against strong dealer
+cards: the value differences there are a few hundredths of a unit, which
+requires many samples to resolve.
+
+\subsection{Kuhn Poker}
+\label{sec:results-kuhn}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.9\linewidth]{kuhn_exploitability.pdf}
+  \caption{Kuhn Poker: exact exploitability of the current policy during
+  self-play for six PPO configurations (logged during training).}
+  \label{fig:kuhn}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{llcc}
+  \toprule
+  Information set & Action & Best agent & Nash ($\alpha\in[0,\frac13]$) \\
+  \midrule
+  P0, J, start & bet & 0.02 & $\alpha$ \\
+  P0, Q, start & bet & 0.00 & 0 \\
+  P0, K, start & bet & 0.92 & $3\alpha$ \\
+  P0, Q, check--bet & call & 0.59 & $\alpha+\frac13$ \\
+  P1, J, after check & bet & 0.01 & $\frac13$ \\
+  P1, Q, after bet & call & 0.59 & $\frac13$ \\
+  P1, K, after check & bet & 0.90 & 1 \\
+  \midrule
+  \multicolumn{2}{l}{Exploitability} & 0.120 & 0 \\
+  \bottomrule
+\end{tabular}
+\caption{The least exploitable Kuhn Poker policy found (entropy 0.1 run,
+iteration 150) at the information sets where the equilibrium is not
+trivially deterministic. Remaining sets match the equilibrium within 0.1.}
+\label{tab:kuhn-policy}
+\end{table}
+
+Self-play does not converge (\cref{fig:kuhn}). Every configuration drops
+from the uniform policy's $0.46$ to around $0.12$--$0.2$ within 25--50
+iterations and then oscillates, sometimes returning to $0.45$. Lower
+learning rates, larger minibatches, stronger entropy regularisation
+(0.05--0.1) and linear learning-rate decay damp but do not remove the
+oscillation. The best snapshots of the six runs reach exploitabilities of
+0.120, 0.121, 0.121, 0.174, 0.185 and 0.212. The best policy
+(\cref{tab:kuhn-policy}) is recognisable poker: it folds a Jack to a bet,
+always calls with a King and value-bets the King, but it is internally
+inconsistent. It almost never bluffs with the Jack ($\alpha\approx0$) yet
+bets the King 92\% of the time, where the equilibrium requires $3\alpha$,
+and it calls too often with the Queen. This is the cycling behaviour
+discussed in \cref{sec:discussion}.
+
+\subsection{Trio}
+\label{sec:results-trio}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.6\linewidth]{trio_imitation.pdf}
+  \caption{Trio imitation: agreement with the teacher on training data. The
+  ceiling is set by the teacher's random exploration moves.}
+  \label{fig:trio-bc}
+\end{figure}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.95\linewidth]{trio_ppo.pdf}
+  \caption{Trio PPO, training-time evaluation (table size sampled in 3--6,
+  200 games per point). Left: average shaped reward (including the
+  trio bonus) against random players. Right: win rate against rule-based
+  players, with the fair share averaged over table sizes. From-scratch runs
+back-propagate through only the last 2 of 4 recursions.}
+  \label{fig:trio-ppo}
+\end{figure}
+
+\paragraph{PPO from scratch.} Trained from scratch with the TRM-style
+truncated back-propagation, PPO improved slowly. After 200 iterations
+(about 400k decisions) the agent scored $+0.18$ (shaped reward) against
+random players and never won against rule-based players
+(\cref{fig:trio-ppo}). Inspecting its games showed about one trio per game
+and no preference for the obvious opening of revealing its own duplicated
+cards.
+
+\paragraph{Imitation.} The rule-based teacher picks 26\% of its moves at
+random among exploration options, which caps the achievable agreement at
+$0.80$. With full back-propagation the network reaches $0.77$ training
+agreement; with truncated back-propagation, on the same data, it stays at
+$0.28$ (\cref{fig:trio-bc}).
+
+\paragraph{Final agents.} \Cref{tab:trio} compares the agents with the
+unshaped win/loss reward, 400 games per table size, the agent in one seat
+and the opponent policy in every other seat.
+
+\input{sections/trio_table}
+
+Imitation alone yields a player slightly weaker than its teacher, as
+expected from a 77\% agreement: it beats random players almost always but
+wins slightly less than its fair share against rule-based ones. PPO
+fine-tuning from this starting point (\cref{fig:trio-ppo}) raised the win
+rate against the rule-based players from the fair share to about twice
+the fair share at every table size, although the fine-tune played only
+against copies of itself. The improvement over the teacher is therefore
+not an exploit of the teacher's specific weaknesses learned during
+training. Against random players the agent wins 96--99\% of games.
+
+The training-time evaluation fluctuates by about $\pm0.05$ in win rate
+between checkpoints (200 games each), and the improvement is still
+continuing at the end of the 400 iterations (27 minutes of training), so
+longer fine-tuning is likely to help further.
+
+\subsection{Ablation: what the network needs to learn Trio}
+\label{sec:results-ablation}
+
+To isolate architectural choices, we trained each variant to imitate the
+teacher on the same 500 games (29k decisions) for the same number of steps
+and measured agreement on 80 held-out games (4.7k decisions).
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{lcc}
+  \toprule
+  Variant (500 teacher games unless stated) & train & validation \\
+  \midrule
+  post-LN, 4 recursions, GRU history (base) & 0.347 & 0.284 \\
+  \quad + learning-rate warm-up & 0.334 & 0.274 \\
+  pre-LN + warm-up & 0.311 & 0.257 \\
+  pre-LN + warm-up, 1 recursion & 0.310 & 0.263 \\
+  pre-LN + warm-up, 8 recursions, gradients through last 4 & 0.190 & 0.165 \\
+  pre-LN + warm-up, positional (no GRU) history & 0.321 & 0.266 \\
+  \midrule
+  base + event slots & 0.358 & 0.302 \\
+  base + event slots, 1\,500 games & 0.663 & \textbf{0.653} \\
+  \midrule
+  \multicolumn{3}{l}{Full imitation run (3\,500 games, event slots), training agreement:} \\
+  \quad gradients through the last 2 of 4 recursions & \multicolumn{2}{c}{0.28 (epoch 3)} \\
+  \quad full back-propagation & \multicolumn{2}{c}{0.77} \\
+  \bottomrule
+\end{tabular}
+\caption{Imitation ablation (single seed). Normalisation placement,
+warm-up, recursion depth and the history encoder barely matter at this
+budget; truncating gradients through recursions hurts badly; event slots
+help; data and training steps matter most.}
+\label{tab:ablation}
+\end{table}

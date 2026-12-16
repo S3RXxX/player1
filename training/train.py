@@ -8,6 +8,7 @@ Usage (run from the project root):
 """
 
 import argparse
+import json
 import os
 import random
 import time
@@ -46,7 +47,7 @@ def parse_num_players(s):
 
 
 def env_kwargs_from_args(args) -> dict:
-    kw = {}
+    kw = json.loads(args.env_kwargs) if args.env_kwargs else {}
     np_ = parse_num_players(args.num_players)
     if np_ is not None:
         kw["num_players"] = np_
@@ -58,6 +59,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--env", choices=list(ENV_REGISTRY.keys()), default="kuhn_poker")
     p.add_argument("--num-players", type=str, default=None,
                    help="games with a variable table size: '4' or a range '3-6' (sampled per episode)")
+    p.add_argument("--env-kwargs", type=str, default=None,
+                   help='extra env constructor kwargs as JSON, e.g. \'{"trio_reward": 0.2}\'')
     p.add_argument("--iterations", type=int, default=1000)
     p.add_argument("--num-envs", type=int, default=32)
     p.add_argument("--steps-per-iter", type=int, default=64,
@@ -66,9 +69,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--eval-episodes", type=int, default=500)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--cpu", action="store_true")
+    p.add_argument("--threads", type=int, default=4, help="torch CPU threads")
+    p.add_argument("--gpu-mem-fraction", type=float, default=None,
+                   help="cap this process's share of GPU memory (e.g. 0.5)")
     p.add_argument("--checkpoint-dir", type=str, default="checkpoints")
+    p.add_argument("--init-checkpoint", type=str, default=None,
+                   help="start from these weights (e.g. a behaviour-cloning checkpoint)")
     # PPO
     p.add_argument("--lr", type=float, default=3e-4)
+    p.add_argument("--lr-schedule", choices=["linear", "constant"], default="linear",
+                   help="linear: decay the learning rate to 0 over --iterations")
     p.add_argument("--epochs", type=int, default=4)
     p.add_argument("--minibatch-size", type=int, default=256)
     p.add_argument("--entropy-coef", type=float, default=0.01)
@@ -78,9 +88,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--n-heads", type=int, default=4)
     p.add_argument("--layers-per-block", type=int, default=2)
     p.add_argument("--n-recursions", type=int, default=4)
-    p.add_argument("--grad-recursions", type=int, default=None)
+    p.add_argument("--grad-recursions", type=int, default=None,
+                   help="backprop only through the last k recursions (saves memory; on Trio it "
+                        "badly slowed learning, so leave unset unless memory-bound)")
     p.add_argument("--history-encoder", choices=["gru", "positional"], default="gru")
     p.add_argument("--max-history", type=int, default=256)
+    p.add_argument("--amp", action="store_true", help="bf16 autocast for the transformer (CUDA)")
     return p
 
 
@@ -88,6 +101,10 @@ def main():
     args = build_parser().parse_args()
     set_seed(args.seed)
     device = get_device(args.cpu)
+    torch.set_num_threads(args.threads)
+    if device.type == "cuda" and args.gpu_mem_fraction:
+        # keep the caching allocator inside a budget instead of spilling to system RAM
+        torch.cuda.set_per_process_memory_fraction(args.gpu_mem_fraction)
     print(f"[train] env={args.env} device={device}")
 
     env_kwargs = env_kwargs_from_args(args)
@@ -96,9 +113,15 @@ def main():
     cfg = BackboneConfig(
         d_model=args.d_model, n_heads=args.n_heads, layers_per_block=args.layers_per_block,
         n_recursions=args.n_recursions, grad_recursions=args.grad_recursions,
-        history_encoder=args.history_encoder, max_history=args.max_history,
+        history_encoder=args.history_encoder, max_history=args.max_history, amp=args.amp,
     )
-    agent = PPOAgent(env_factory(), config=cfg).to(device)
+    if args.init_checkpoint:
+        agent = PPOAgent.from_checkpoint(args.init_checkpoint, device)
+        template = env_factory()
+        agent.add_game(template.name, template.num_actions, template.scalar_dim)
+        print(f"[train] initialised from {args.init_checkpoint} (its backbone config is kept)")
+    else:
+        agent = PPOAgent(env_factory(), config=cfg).to(device)
     print(f"[train] parameters: {sum(p.numel() for p in agent.parameters()):,}")
     ppo_cfg = PPOConfig(lr=args.lr, epochs=args.epochs, minibatch_size=args.minibatch_size,
                         entropy_coef=args.entropy_coef, target_kl=args.target_kl)
@@ -113,6 +136,9 @@ def main():
     best_score = -float("inf")
     t0 = time.time()
     for it in range(1, args.iterations + 1):
+        if args.lr_schedule == "linear":
+            for group in optimizer.param_groups:
+                group["lr"] = ppo_cfg.lr * (1.0 - (it - 1) / args.iterations)
         buffer = runner.collect(agent, num_steps=args.steps_per_iter, device=device)
         stats = ppo_update(agent, optimizer, buffer, ppo_cfg, device)
 
@@ -121,14 +147,30 @@ def main():
                   f"episodes={len(buffer.episode_returns):4d} "
                   f"pi_loss={stats.get('policy_loss', 0):.4f} v_loss={stats.get('value_loss', 0):.4f} "
                   f"entropy={stats.get('entropy', 0):.3f} kl={stats.get('approx_kl', 0):.4f} "
-                  f"elapsed={time.time() - t0:.1f}s")
+                  f"elapsed={time.time() - t0:.1f}s", flush=True)
 
         if it % args.eval_every == 0 or it == args.iterations:
             score = evaluate_vs_random(agent, env_factory, num_episodes=args.eval_episodes, device=device)
-            print(f"[iter {it:5d}] eval avg_reward_vs_random={score:.4f}")
+            extra = ""
+            if args.env == "kuhn_poker" and not env_kwargs:
+                from evaluation.kuhn_exploitability import exploitability
+                expl = exploitability(agent, device)
+                extra = f" exploitability={expl:.4f}"
+                score_for_best = -expl
+            elif args.env == "trio":
+                from evaluation.evaluate import evaluate_vs_agent
+                from evaluation.trio_heuristic import TrioHeuristic
+                h2h = evaluate_vs_agent(agent, TrioHeuristic(seed=it), env_factory,
+                                        num_episodes=args.eval_episodes, device=device)
+                extra = (f" vs_heuristic: reward={h2h['avg_reward']:.3f} win={h2h['win_rate']:.2f} "
+                         f"draw={h2h['draw_rate']:.2f}")
+                score_for_best = h2h["avg_reward"]
+            else:
+                score_for_best = score
+            print(f"[iter {it:5d}] eval avg_reward_vs_random={score:.4f}{extra}", flush=True)
             torch.save(agent.checkpoint_dict(iter=it, avg_reward_vs_random=score, **meta), ckpt_path)
-            if score > best_score:
-                best_score = score
+            if score_for_best > best_score:
+                best_score = score_for_best
                 torch.save(agent.checkpoint_dict(iter=it, avg_reward_vs_random=score, **meta), best_path)
 
     print(f"[train] done. checkpoints saved to {args.checkpoint_dir}/")

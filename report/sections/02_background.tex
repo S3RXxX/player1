@@ -1,0 +1,70 @@
+\section{Background and Related Work}
+\label{sec:background}
+
+\paragraph{Policy-gradient reinforcement learning.}
+Proximal Policy Optimization (PPO) \citep{schulman2017ppo} maximises a
+clipped surrogate objective
+\begin{equation}
+  L^{\text{clip}}(\theta) = \mathbb{E}_t\!\left[\min\!\big(r_t(\theta)\hat A_t,\;
+  \operatorname{clip}(r_t(\theta),1-\epsilon,1+\epsilon)\hat A_t\big)\right],
+  \qquad r_t(\theta)=\frac{\pi_\theta(a_t\mid s_t)}{\pi_{\theta_{\text{old}}}(a_t\mid s_t)},
+\end{equation}
+with advantages $\hat A_t$ computed by Generalised Advantage Estimation
+(GAE) \citep{schulman2016gae}. It is on-policy, optimises a stochastic
+policy directly, and needs no target networks, which makes it a common
+default for self-play.
+
+\paragraph{Imperfect-information games and exploitability.}
+In two-player zero-sum games the quality of a strategy profile $\sigma$ is
+measured by its \emph{NashConv}, the sum over players of what a best
+response gains against the others,
+$\textsc{NashConv}(\sigma)=\sum_i \max_{\sigma_i'} u_i(\sigma_i',\sigma_{-i}) - u_i(\sigma)$,
+and \emph{exploitability} is $\textsc{NashConv}/2$; both are zero exactly
+at a Nash equilibrium \citep{lanctot2019openspiel}. Kuhn Poker
+\citep{kuhn1950simplified} is the classic small benchmark: its equilibria
+form a one-parameter family in which the first player bluffs with the
+lowest card with probability $\alpha\in[0,1/3]$, and the game value for the
+first player is $-1/18$. Counterfactual Regret Minimisation
+\citep{zinkevich2007cfr} and its descendants converge to equilibrium in
+\emph{average} strategy. Plain policy-gradient self-play is known to cycle
+in such games; regularised methods such as Magnetic Mirror Descent
+\citep{sokota2023mmd} and average-policy methods such as Neural Fictitious
+Self-Play \citep{heinrich2016nfsp} address this.
+
+\paragraph{Set and sequence encoders.}
+Transformers \citep{vaswani2017attention} without positional encodings are
+permutation-equivariant and handle sets of any size, as exploited by Deep
+Sets \citep{zaheer2017deepsets} and the Set Transformer
+\citep{lee2019settransformer}. Ordered histories are classically encoded
+with recurrent networks such as the GRU \citep{cho2014gru}.
+
+\paragraph{Recursive and looped transformers.}
+The Universal Transformer \citep{dehghani2019universal} applies one
+transformer block repeatedly with shared weights, so depth becomes a
+tunable amount of computation rather than a fixed architectural choice.
+The Tiny Recursive Model (TRM) \citep{jolicoeur2025trm} recently showed that
+a very small network applied recursively, trained with deep supervision and
+with gradients propagated only through the last recursion, performs
+strongly on hard reasoning puzzles. Our backbone follows this family (shared
+block, input injection, optional truncated back-propagation) and we report
+how the truncation interacts with a setting that has no deep supervision.
+
+\paragraph{Layer normalisation placement.}
+Post-LN transformers normalise after each residual addition and keep
+activations bounded; pre-LN transformers are easier to optimise at depth and
+usually need no warm-up \citep{xiong2020layernorm}. In a looped model the
+choice also determines whether the state can grow with the number of
+recursions.
+
+\paragraph{Learning from demonstrations, then RL.}
+Initialising a policy by imitating demonstrations and then improving it with
+reinforcement learning was central to AlphaStar \citep{vinyals2019alphastar}.
+We use the same recipe for Trio, with a rule-based player as teacher.
+
+\paragraph{Search.}
+AlphaZero \citep{silver2018alphazero} combines Monte-Carlo tree search
+with a learned policy/value network in perfect-information games. With
+hidden information, search must reason over information sets: Information
+Set MCTS samples determinisations \citep{cowling2012ismcts}, while ReBeL
+\citep{brown2020rebel} searches over public belief states. We return to
+this in \cref{sec:discussion-search}.

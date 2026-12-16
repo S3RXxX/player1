@@ -1,0 +1,48 @@
+\section{Hyperparameters}
+\label{app:hyper}
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{ll}
+  \toprule
+  Backbone & value \\
+  \midrule
+  model width $d$ / heads / feed-forward & 128 / 4 / 512 \\
+  layers per recursive block $\ell$ & 2 (post-LN, GELU) \\
+  recursions $K$ & 4 \\
+  history encoder / max events & GRU / 256 \\
+  dropout & 0 \\
+  parameters & 545\,686 (Trio adapter: 3\,733) \\
+  \midrule
+  PPO (defaults) & \\
+  \midrule
+  $\gamma$ / GAE $\lambda$ / clip $\epsilon$ & 0.999 / 0.95 / 0.2 \\
+  value coefficient / gradient clip & 0.5 / 0.5 \\
+  optimiser & Adam \\
+  \bottomrule
+\end{tabular}
+\caption{Shared settings.}
+\end{table}
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\linewidth}{lX}
+  \toprule
+  Run & Settings \\
+  \midrule
+  Kuhn, defaults & lr $3\cdot10^{-4}$ constant, 4 epochs, minibatch 256, entropy 0.01 \\
+  Kuhn, low lr & lr $10^{-4}$, target KL 0.02, otherwise defaults \\
+  Kuhn, big minibatch & lr $10^{-4}$, 2 epochs, minibatch 1024, entropy 0.02 \\
+  Kuhn, entropy 0.05 / 0.1 & as big minibatch, entropy 0.05 / 0.1 \\
+  Kuhn, annealed & 64 envs, lr $10^{-4}$ linearly decayed, 2 epochs, minibatch 1024, entropy 0.05 \\
+  Blackjack & 64 envs, 400 iterations, lr $3\cdot10^{-4}$ decayed, 4 epochs, minibatch 1024, entropy 0.003 \\
+  Trio PPO from scratch & 3--6 players, $\beta=0.2$, bf16, lr $10^{-4}$ (and $3\cdot10^{-4}$), 2--3 epochs,
+                          minibatch 256--512, entropy 0.01, gradients through the last 2 of 4 recursions \\
+  Trio imitation & 3\,500 teacher games (207k decisions), 4 epochs, batch 128, lr $3\cdot10^{-4}$ decayed, bf16, full back-propagation \\
+  Trio fine-tune & from the imitation checkpoint, 400 iterations, lr $5\cdot10^{-5}$ decayed, 2 epochs, minibatch 256, entropy 0.005 \\
+  \bottomrule
+\end{tabularx}
+\caption{Per-run settings.}
+\end{table}

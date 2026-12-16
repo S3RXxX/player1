@@ -121,6 +121,9 @@ class Observation:
     # Optional per-history-event metadata (defaults: PAD_CARD / NO_OWNER)
     history_cards: Optional[List[int]] = None    # card shown by the event
     history_owners: Optional[List[int]] = None   # seat the shown card belonged to
+    history_slots: Optional[List[int]] = None    # slot the shown card came from (same
+                                                 # convention as public_slots, so events
+                                                 # can be matched with card tokens)
     game: str = ""                               # env name (selects the action head)
     done: bool = False
 

@@ -1,0 +1,27 @@
+\section{Conclusion and Future Work}
+\label{sec:conclusion}
+
+A single recursive-transformer backbone, fed with a game-agnostic token
+representation and relative seats, can be trained on card games of very
+different shapes, from a two-card poker to a six-player memory game. It
+reaches the optimum on Blackjack and, after imitation and PPO fine-tuning,
+wins Trio about twice as often as its fair share against a perfect-memory
+rule-based player, while plain self-play PPO cycles
+around the equilibrium of Kuhn Poker. The two changes that unlocked Trio,
+full back-propagation through the recursions and location-aware history
+events, are general lessons for recursive models and memory games.
+
+Next steps, in order of expected value:
+\begin{enumerate}
+  \item Average-policy or regularised self-play (NFSP, MMD with annealing)
+        to reach low exploitability in Kuhn Poker and, more importantly,
+        to avoid exploitable cycles in Trio self-play.
+  \item Joint training of one backbone on all games, to test whether
+        shared weights transfer (e.g.\ card and memory representations).
+  \item Per-recursion (deep) supervision, which would make truncated
+        back-propagation viable and test whether more recursions improve
+        play.
+  \item Play-time turn-level search in Trio with sampled hidden cards.
+  \item Larger evaluation: several seeds, a league of past checkpoints as
+        opponents, and the ``spicy'' Trio variant.
+\end{enumerate}

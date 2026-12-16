@@ -70,14 +70,14 @@ class PPOAgent(nn.Module):
     def act(self, obs_list: List[Observation], device, deterministic: bool = False):
         """Returns actions (B,), log_probs (B,), values (B,)."""
         logits, values, _ = self(obs_list, device)
-        dist = Categorical(logits=logits)
+        dist = Categorical(logits=logits, validate_args=False)
         actions = torch.argmax(logits, dim=-1) if deterministic else dist.sample()
         return actions, dist.log_prob(actions), values
 
     def evaluate_actions(self, obs_list: List[Observation], actions: torch.Tensor, device):
         """With gradients: log-probs, entropy and values of stored actions."""
         logits, values, _ = self(obs_list, device)
-        dist = Categorical(logits=logits)
+        dist = Categorical(logits=logits, validate_args=False)
         return dist.log_prob(actions), dist.entropy(), values
 
     @torch.no_grad()

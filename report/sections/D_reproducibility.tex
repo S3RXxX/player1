@@ -1,0 +1,40 @@
+\section{Reproducibility}
+\label{app:repro}
+
+\noindent\textbf{Code layout.}\par\smallskip
+\begin{lstlisting}
+envs/        base_env.py (interface, cards, zones), kuhn_poker.py, blackjack.py, trio.py
+model/       backbone.py (tokeniser, recursive transformer, heads), agent.py
+utils/       obs_utils.py (padding, relative seats)
+training/    rollout.py, ppo.py, train.py, imitate.py
+evaluation/  evaluate.py, kuhn_exploitability.py, trio_heuristic.py, play_human.py
+tests/       41 behavioural tests
+report/      this report; make_figures.py rebuilds data/*.csv and figures/*.pdf
+\end{lstlisting}
+
+\noindent\textbf{Commands.}\par\smallskip
+\begin{lstlisting}
+python -m pytest tests -q
+python -m training.train --env kuhn_poker --iterations 500 --num-envs 64 \
+    --lr 1e-4 --epochs 2 --minibatch-size 1024 --entropy-coef 0.05
+python -m training.train --env blackjack --iterations 400 --num-envs 64 \
+    --lr 3e-4 --epochs 4 --minibatch-size 1024 --entropy-coef 0.003
+python -m training.imitate --env trio --num-players 3-6 \
+    --env-kwargs '{"trio_reward": 0.2}' --teacher trio_heuristic \
+    --games 3500 --epochs 4 --batch-size 128 --amp --out runs/trio_bc/trio.pt
+python -m training.train --env trio --num-players 3-6 \
+    --env-kwargs '{"trio_reward": 0.2}' --init-checkpoint runs/trio_bc/trio.pt \
+    --iterations 400 --num-envs 64 --steps-per-iter 32 --lr 5e-5 --epochs 2 \
+    --minibatch-size 256 --entropy-coef 0.005 --gpu-mem-fraction 0.7
+python -m evaluation.kuhn_exploitability --checkpoint <kuhn checkpoint>
+python report/make_figures.py
+\end{lstlisting}
+
+\paragraph{Wall-clock time} on the hardware of \cref{sec:setup}: Kuhn and
+Blackjack runs take 15--60 minutes each; Trio imitation about 15 minutes;
+Trio PPO 4--10 s per iteration depending on sharing of the GPU.
+
+\paragraph{Caveats.} Single seed per configuration. Training curves in
+\cref{fig:kuhn} were logged while the code evolved (the event-slot feature
+was added afterwards); final numbers in the tables were re-evaluated with
+the final code.

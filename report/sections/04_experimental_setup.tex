@@ -1,0 +1,62 @@
+\section{Experimental Setup}
+\label{sec:setup}
+
+\subsection{Games}
+
+\begin{table}[h]
+  \centering
+  \small
+  \begin{tabularx}{\linewidth}{lcccX}
+    \toprule
+    Game & Players & Actions & Decisions / game & What it stresses \\
+    \midrule
+    Kuhn Poker & 2 & 4 & 2--3 & hidden cards, mixed equilibrium, history \\
+    Blackjack & 1 (+ dealer) & 2 & 1--5 & growing hand, chance, single agent \\
+    Trio & 3--6 & 21 & 50--600 & memory of revealed cards, many players, sparse reward \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Benchmark games. Trio's action space is fixed (21) for every
+  table size because the ``ask'' actions refer to seats relative to the
+  acting player.}
+  \label{tab:games}
+\end{table}
+
+\textbf{Kuhn Poker}: 3-card deck, ante 1, bet 1; the opponent's card is a
+\code{HIDDEN} token owned by the opponent. \textbf{Blackjack}: infinite
+shoe, the dealer draws to 17 and stands on soft 17, no doubling or
+splitting, payoff $\pm1$ or 0; the dealer's up-card and a hidden hole card
+are public tokens. \textbf{Trio} \citep{trio_game}: the official 36-card game for 3--6
+players, simple victory mode, with a 300-turn cap counted as a draw;
+Appendix~\ref{app:trio} gives the exact rules. The table size is sampled uniformly
+in $\{3,4,5,6\}$ for every game, so one Trio agent is trained for all table
+sizes at once.
+
+\subsection{Reference points}
+
+\begin{itemize}
+  \item Kuhn Poker: exact exploitability; uniform play scores $0.458$, any
+        Nash equilibrium $0$.
+  \item Blackjack: exact optimal value $-0.0466$ per hand (DP); ``hit below
+        17'' scores $-0.0793$ and ``always stand'' $-0.1864$.
+  \item Trio: average reward and win rate against uniformly random players
+        and against the rule-based player of \cref{sec:method-eval}, with
+        the agent in one seat (rotating) and the opponent policy in all the
+        others. With $n$ players and symmetric strength, the fair win rate
+        is $1/n$ and the expected zero-sum reward is $0$.
+\end{itemize}
+
+\subsection{Protocol and hardware}
+
+All runs use one NVIDIA RTX 4060 Laptop GPU (8\,GB) and a 20-thread CPU,
+PyTorch 2.9 and Python 3.14. Unless stated otherwise, PPO collects 2048
+decisions per iteration (32 environments $\times$ 64 steps for Kuhn and
+Blackjack; 64 $\times$ 32 for Trio). Hyperparameters per run are listed in
+Appendix~\ref{app:hyper}. Each configuration was run once (single seed); given the
+compute budget, differences smaller than the evaluation noise reported with
+each result should not be over-interpreted.
+
+Before any training, a behavioural test suite (41 tests) checks the
+environments, the collate function, invariances of the backbone (padding,
+seat relativity, weight sharing across recursions), the credit assignment,
+GAE against hand-computed values, a single PPO update, and the evaluation
+tools (Appendix~\ref{app:repro}).
