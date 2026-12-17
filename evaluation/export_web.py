@@ -23,7 +23,7 @@ import torch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEB = os.path.join(ROOT, "docs")
-GAMES = ("kuhn_poker", "blackjack", "trio")
+GAMES = ("kuhn_poker", "blackjack", "trio", "cambio")
 
 # files the page loads into Pyodide's file system (source -> path under docs/py/)
 PY_SOURCES = {
@@ -32,8 +32,10 @@ PY_SOURCES = {
     "envs/kuhn_poker.py": "envs/kuhn_poker.py",
     "envs/blackjack.py": "envs/blackjack.py",
     "envs/trio.py": "envs/trio.py",
+    "envs/cambio.py": "envs/cambio.py",
     "model/np_backbone.py": "model/np_backbone.py",
     "evaluation/play_session.py": "evaluation/play_session.py",
+    "evaluation/cambio_heuristic.py": "evaluation/cambio_heuristic.py",
     "evaluation/web_app.py": "web_app.py",
 }
 EMPTY_PACKAGES = ("model/__init__.py", "evaluation/__init__.py")  # torch-free package roots
@@ -84,8 +86,11 @@ def main():
     p.add_argument("--sources-only", action="store_true", help="only refresh docs/py/")
     args = p.parse_args()
     if not args.sources_only:
+        # games without agents/<game>.pt (Cambio until it is trained) are skipped: the page
+        # then plays the rule-based player
         jobs = [(args.checkpoint, args.game)] if args.checkpoint else \
-            [(os.path.join(ROOT, "agents", f"{g}.pt"), g) for g in GAMES]
+            [(os.path.join(ROOT, "agents", f"{g}.pt"), g) for g in GAMES
+             if os.path.exists(os.path.join(ROOT, "agents", f"{g}.pt"))]
         for ck, game in jobs:
             print("wrote", os.path.relpath(export_weights(ck, game, os.path.join(WEB, "models")), ROOT))
     print("copied", len(copy_sources()), "python files to docs/py/")

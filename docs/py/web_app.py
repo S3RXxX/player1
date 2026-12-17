@@ -7,8 +7,10 @@ JavaScript only boots Pyodide, forwards clicks (`data-cmd` / `data-arg`
 attributes) to `App.handle` and, when auto-play is on, schedules agent moves.
 
 By default agent moves wait for a "Next action" click, so you can follow each
-reveal at your own pace. Trio has no move log: remembering what was revealed
-is the game, so the page shows only what a player at a real table would see.
+reveal at your own pace. Trio and Cambio have no move log: remembering what
+was revealed is the game, so the page shows only what a player at a real
+table would see (Cambio: the moves of the current and the previous turn).
+Cambio's opponent is the rule-based player until docs/models/cambio.npz exists.
 
 It is also importable with plain CPython (tests/test_web.py drives it).
 """
@@ -16,8 +18,17 @@ It is also importable with plain CPython (tests/test_web.py drives it).
 import html
 from typing import Awaitable, Callable, Dict, Optional
 
-from evaluation.play_session import GAME_TITLES, GAMES, GameSession
+from evaluation.play_session import GAME_TITLES, GAMES, MULTIPLAYER, GameSession
 from model.np_backbone import NumpyAgent
+
+RULE_BASED = {}            # game -> factory of a rule-based fallback opponent
+
+
+def _rule_based(game: str):
+    if not RULE_BASED:
+        from evaluation.cambio_heuristic import CambioHeuristic
+        RULE_BASED["cambio"] = CambioHeuristic
+    return RULE_BASED.get(game)
 
 Loader = Callable[[str], Awaitable[bytes]]   # game name -> .npz bytes
 
@@ -37,9 +48,21 @@ RULES = {
         "in the middle. Reveal three equal cards to win a trio; a different card ends "
         "your turn and everything goes back. Win with three trios or the trio of 7s. "
         "Remember what was revealed!"),
+    "cambio": (
+        "Get the lowest total. Each player has four face-down cards; at the start you see "
+        "your two bottom cards once. Values: Joker 0, red King &minus;1, Ace 1, 2&ndash;10 face "
+        "value, J 11, Q 12, black King 13. On your turn draw from the deck (then keep it in "
+        "place of one of your cards, or discard it) or take the top discard (and keep it). "
+        "Discarding a card you just drew from the deck uses its power: 7/8 look at one of "
+        "your cards, 9/10 look at another player's card, J/Q swap one of your cards with "
+        "another player's without looking, black King look at another player's card and "
+        "then you may swap it with one of yours. Instead of playing, call <b>Cambio</b> "
+        "(after the first round): everyone else plays one last turn and your cards are "
+        "locked, then all cards are shown and the lowest total wins. Remember what you "
+        "see: cards are shown only for a moment (or turn on the memory aid)."),
 }
 
-AGENT_DELAY_MS = {"kuhn_poker": 700, "blackjack": 700, "trio": 650}
+AGENT_DELAY_MS = {"kuhn_poker": 700, "blackjack": 700, "trio": 650, "cambio": 800}
 TURN_END_DELAY_MS = 1500
 
 
@@ -72,7 +95,9 @@ class App:
         self.loader = loader
         self.agents: Dict[str, NumpyAgent] = {}
         self.game = "trio"
-        self.num_players = 4
+        self.players = {"trio": 4, "cambio": 4}   # table size per multiplayer game
+        self.rule_based = set()       # games played against the rule-based fallback
+        self.memory_aid = False       # Cambio: show the cards you have seen
         self.show_hints = False
         self.show_log = True          # Kuhn Poker / Blackjack only
         self.auto_play = False        # False: agents wait for "Next action"
@@ -82,14 +107,23 @@ class App:
     # -- state ----------------------------------------------------------------
     async def _agent(self, game: str) -> NumpyAgent:
         if game not in self.agents:
-            self.agents[game] = NumpyAgent.load(await self.loader(game))
+            try:
+                self.agents[game] = NumpyAgent.load(await self.loader(game))
+            except Exception:
+                fallback = _rule_based(game)
+                if fallback is None:
+                    raise
+                self.agents[game] = fallback()
+                self.rule_based.add(game)
         return self.agents[game]
 
     async def start(self, game: Optional[str] = None):
-        self.game = game or self.game
-        agent = await self._agent(self.game)
-        self.session = GameSession(self.game, agent, num_players=self.num_players,
+        game = game or self.game
+        agent = await self._agent(game)         # may fail: keep the current table then
+        self.game = game
+        self.session = GameSession(self.game, agent, num_players=self.players.get(self.game, 4),
                                    pause_at_turn_end=True)
+        self.session.memory_aid = self.memory_aid
 
     def agent_pending(self) -> bool:
         s = self.session
@@ -101,8 +135,12 @@ class App:
 
     def next_delay(self) -> int:
         """Milliseconds to wait before the next agent move."""
-        if self.session and (self.session.paused or self.session.last_event in ("mismatch", "trio")):
+        s = self.session
+        if s and (s.paused or s.last_event in ("mismatch", "trio")):
             return TURN_END_DELAY_MS
+        if s and self.game == "cambio" and (any(u == "next" for _, u in s.peek.values())
+                                             or not s.this_turn):
+            return TURN_END_DELAY_MS          # a card you looked at, or a new turn
         return AGENT_DELAY_MS[self.game]
 
     async def handle(self, cmd: str, arg: str = "") -> str:
@@ -111,8 +149,11 @@ class App:
             if cmd == "game":
                 await self.start(arg)
             elif cmd == "players":
-                self.num_players = int(arg)
+                self.players[self.game] = int(arg)
                 await self.start()
+            elif cmd == "memory":
+                self.memory_aid = not self.memory_aid
+                self.session.memory_aid = self.memory_aid
             elif cmd == "new":
                 await self.start()
             elif cmd == "next":
@@ -144,7 +185,7 @@ class App:
             parts.append(f'<div class="error">{esc(self.error)}</div>')
         parts.append(getattr(self, f"_table_{self.game}")(v, hint))
         parts.append(self._status(v, hint))
-        if self.game != "trio" and self.show_log and v["log"]:
+        if self.game not in MULTIPLAYER and self.show_log and v["log"]:
             items = "".join(f"<li>{esc(line)}</li>" for line in reversed(v["log"][-60:]))
             parts.append(f'<div class="log"><h3>Moves (newest first)</h3><ul>{items}</ul></div>')
         parts.append(f'<details class="rules"><summary>Rules</summary><p>{RULES[self.game]}</p></details>')
@@ -154,15 +195,23 @@ class App:
         tabs = "".join(btn(GAME_TITLES[g], "game", g, "tab active" if g == self.game else "tab")
                        for g in GAMES)
         extra = ""
-        if self.game == "trio":
+        if self.game in MULTIPLAYER:
+            lo, hi = MULTIPLAYER[self.game]
+            cur = self.players[self.game]
             extra = '<span class="label">Players</span>' + "".join(
-                btn(str(n), "players", n, "small active" if n == self.num_players else "small")
-                for n in (3, 4, 5, 6))
+                btn(str(n), "players", n, "small active" if n == cur else "small")
+                for n in range(lo, hi + 1))
+        if self.game in self.rule_based:
+            extra += '<span class="label muted">Opponents: rule-based player</span>'
         toggles = (btn("Auto-play agents: " + ("on" if self.auto_play else "off"), "auto",
                        cls="small active" if self.auto_play else "small",
                        title="Off: click Next action (or press Space) for each agent move")
                    + btn(("Hide" if self.show_hints else "Show") + " agent hints", "hints", cls="small"))
-        if self.game != "trio":
+        if self.game == "cambio":
+            toggles += btn("Memory aid: " + ("on" if self.memory_aid else "off"), "memory",
+                           cls="small active" if self.memory_aid else "small",
+                           title="Show every card you have seen, kept up to date through swaps")
+        if self.game not in MULTIPLAYER:
             toggles += btn(("Hide" if self.show_log else "Show") + " move log", "log", cls="small")
         toggles += btn("Restart", "new", cls="small")
         return (f'<nav class="tabs">{tabs}</nav>'
@@ -178,14 +227,15 @@ class App:
                      ("Agent, same shoe", f'{s["agent"]:+g}')]
         else:
             items = [("Games", s["hands"]), ("Your wins", s["wins"]),
-                     ("Agent wins", s["losses"]), ("Draws", s["draws"])]
+                     ("Agent wins", s["losses"]),
+                     ("Ties" if self.game == "cambio" else "Draws", s["draws"])]
         cells = "".join(f'<div><span class="k">{k}</span><span class="v">{esc(val)}</span></div>'
                         for k, val in items)
         return f'<div class="score">{cells}</div>'
 
     def _status(self, v, hint) -> str:
         if v["done"]:
-            label = "Next game" if self.game == "trio" else "Next hand"
+            label = "Next game" if self.game in MULTIPLAYER else "Next hand"
             return (f'<div class="status done"><strong>{esc(v["result"]["text"])}</strong>'
                     f'{btn(label, "next", cls="primary")}</div>')
         if v["your_turn"]:
@@ -300,5 +350,79 @@ class App:
   <div class="middle"><div class="mlabel">Middle</div><div class="cards">{"".join(mid)}</div>{now}</div>
   {last}
   {player(v["players"][0], me=True)}
+  <div class="muted small">Turn {v["turn_count"]} / {v["max_turns"]}</div>
+</div>"""
+
+    def _table_cambio(self, v, hint) -> str:
+        probs = hint.get("probs", {}) if hint else {}
+        clickable = {(a["seat"], a["slot"]): a for a in v["actions"] if "seat" in a}
+        buttons = {a["id"]: a for a in v["actions"] if "seat" not in a}
+
+        def pct(a):
+            return f' <span class="pct">{100 * probs[a]:.0f}%</span>' if a in probs else ""
+
+        def face(cj, value=None, extra="", action=None):
+            """A card (None = face down); a button if `action` (an actions() item) is given."""
+            cls = "card" + (" back" if cj is None else "") + \
+                (" red" if cj and cj.get("red") else "") + (f" {extra}" if extra else "")
+            inner = ""
+            if cj is not None:
+                rank = "&#127183;" if cj.get("joker") else esc(cj["rank"])
+                suit = f'<span class="suit">{cj["suit"]}</span>' if "suit" in cj else ""
+                val = f'<span class="cval">{value}</span>' if value is not None else ""
+                inner = f'<span class="rank">{rank}</span>{suit}{val}'
+            if action is None:
+                return f'<div class="{cls}">{inner}</div>'
+            return (f'<button class="{cls} clickable" data-cmd="act" data-arg="{action["id"]}" '
+                    f'title="{esc(action["label"])}">{inner}{pct(action["id"])}</button>')
+
+        def player(p, me=False):
+            grid = "".join(face(c["card"], c["value"], c["shown"] or "",
+                                clickable.get((p["seat"], s)))
+                           for s, c in enumerate(p["cards"]))
+            tags = ""
+            if p["to_act"]:
+                tags += ' <span class="turn">to act</span>'
+            if p["caller"]:
+                tags += ' <span class="turn caller">Cambio!</span>'
+            total = ""
+            if p["total"] is not None:
+                total = f'<div class="ctotal{" win" if p["winner"] else ""}">Total: {p["total"]}</div>'
+            cls = "player" + (" active" if p["to_act"] else "") + (" me" if me else "")
+            return f"""
+<div class="{cls}">
+  <div class="pname">{esc(p["name"])}{tags}</div>
+  <div class="cgrid">{grid}</div>{total}
+</div>"""
+
+        others = "".join(player(p) for p in v["players"][1:])
+        piles = [f'<div class="pile"><div class="mlabel">Deck ({v["deck"]})</div>'
+                 f'{face(None, action=buttons.get(0))}</div>']
+        disc = face(v["discard"], action=buttons.get(1)) if v["discard"] else \
+            '<div class="card gone"></div>'
+        piles.append(f'<div class="pile"><div class="mlabel">Discard</div>{disc}</div>')
+        if v["held"]:
+            h = v["held"]
+            piles.append(f'<div class="pile"><div class="mlabel">{esc(h["by"])} holding</div>'
+                         f'{face(h["card"], extra="held")}</div>')
+        btns = "".join(btn(esc(a["label"]) + pct(i), "act", i,
+                           "primary" + (" cambio-call" if i == 2 else ""))
+                       for i, a in buttons.items() if i not in (0, 1))
+        prompt = f'<div class="prompt">{esc(v["prompt"])}</div>' if v["prompt"] else ""
+        moves = ""
+        if v["prev_turn"] or v["this_turn"]:
+            moves = '<div class="moves">'
+            for label, items in (("Previous turn", v["prev_turn"]), ("This turn", v["this_turn"])):
+                if items:
+                    lis = "".join(f"<li>{esc(x)}</li>" for x in items)
+                    moves += f'<div><span class="muted">{label}</span><ul>{lis}</ul></div>'
+            moves += "</div>"
+        return f"""
+<div class="felt cambio">
+  <div class="others">{others}</div>
+  <div class="middle cambio-mid">{"".join(piles)}</div>
+  {moves}
+  {player(v["players"][0], me=True)}
+  {prompt}<div class="actions">{btns}</div>
   <div class="muted small">Turn {v["turn_count"]} / {v["max_turns"]}</div>
 </div>"""

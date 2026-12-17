@@ -4,6 +4,9 @@ Play against the trained agents in the terminal.
     python -m evaluation.play_human --env trio --num-players 4
     python -m evaluation.play_human --env kuhn_poker
     python -m evaluation.play_human --env blackjack --checkpoint runs/blackjack3/blackjack.pt
+    python -m evaluation.play_human --env cambio --num-players 3
+
+Cambio without agents/cambio.pt (or with --rule-based) plays the rule-based player.
 
 Defaults to the curated agents in agents/<game>.pt. Type the number of a
 move; `h` toggles the agent's hints, `l` shows the move log, `q` quits.
@@ -15,7 +18,9 @@ import os
 import sys
 import time
 
-from evaluation.play_session import GAME_TITLES, GAMES, GameSession, default_checkpoint, load_agent
+from evaluation.play_session import (
+    GAME_TITLES, GAMES, MULTIPLAYER, GameSession, default_checkpoint, load_agent,
+)
 
 if os.name == "nt":
     os.system("")                         # enable ANSI colours in the Windows console
@@ -59,6 +64,29 @@ def render(v: dict) -> str:
             a = v["agent"]
             out.append(f"  Agent (same shoe): {' '.join(card(c) for c in a['cards'])}  = {a['total']}"
                        f"   [{', '.join(a['moves'])}]")
+    elif v["game"] == "cambio":
+        for p in v["players"]:
+            cells = []
+            for s, c in enumerate(p["cards"]):
+                txt = card(c["card"]) if c["card"] else f"{DIM}[??]{RESET}"
+                if c["shown"] == "peek":
+                    txt = f"{YELLOW}{BOLD}{txt}{RESET}"
+                cells.append(f"{s + 1}:{txt}")
+            arrow = f"{GREEN}>{RESET}" if p["to_act"] else " "
+            extra = " CAMBIO!" if p["caller"] else ""
+            if p["total"] is not None:
+                extra += f"  total {p['total']}" + (" (winner)" if p["winner"] else "")
+            out.append(f" {arrow} {p['name']:<8} {' '.join(cells[:2])}  /  {' '.join(cells[2:])}{extra}")
+        top = card(v["discard"]) if v["discard"] else "--"
+        line = f"   Deck: {v['deck']}   Discard: {top}"
+        if v["held"]:
+            line += f"   {v['held']['by']} holding {card(v['held']['card'])}"
+        out.append(line + "   (cards 1 2 on top, 3 4 at the bottom)")
+        for label, items in (("Previous turn", v["prev_turn"]), ("This turn", v["this_turn"])):
+            if items:
+                out.append(f"   {DIM}{label}: {'; '.join(items)}{RESET}")
+        if v["prompt"]:
+            out.append(f"   {v['prompt']}")
     else:
         for p in v["players"]:
             cards = " ".join(tcard(c["value"], c["revealed"], p["name"] == "You") for c in p["cards"])
@@ -88,7 +116,8 @@ def score_line(v) -> str:
         return f"Score after {s['hands']} hands: you {s['human']:+g} chips"
     if v["game"] == "blackjack":
         return f"Score after {s['hands']} hands: you {s['human']:+g}, agent (same shoes) {s['agent']:+g}"
-    return f"After {s['hands']} games: you won {s['wins']}, agents won {s['losses']}, draws {s['draws']}"
+    draws = "ties" if v["game"] == "cambio" else "draws"
+    return f"After {s['hands']} games: you won {s['wins']}, agents won {s['losses']}, {draws} {s['draws']}"
 
 
 def play(session: GameSession, delay: float = 0.6):
@@ -100,7 +129,8 @@ def play(session: GameSession, delay: float = 0.6):
             session.agent_step()
             print(f"  {DIM}{session.log[-1]}{RESET}")
             time.sleep(delay)
-            if session.game == "trio" and session.last_event in ("mismatch", "trio"):
+            if session.game == "trio" and session.last_event in ("mismatch", "trio") or \
+                    session.game == "cambio" and not session.this_turn:
                 print(render(session.view()))
         if session.done():
             v = session.view()
@@ -137,16 +167,27 @@ def main():
     p = argparse.ArgumentParser(description="Play against a trained agent in the terminal.")
     p.add_argument("--env", choices=GAMES, default="trio")
     p.add_argument("--checkpoint", default=None, help="default: agents/<env>.pt")
-    p.add_argument("--num-players", type=int, default=4, choices=(3, 4, 5, 6), help="Trio only")
+    p.add_argument("--num-players", type=int, default=4, choices=(2, 3, 4, 5, 6),
+                   help="Trio (3-6) and Cambio (2-6)")
+    p.add_argument("--rule-based", action="store_true",
+                   help="Cambio: play the rule-based player even if a checkpoint exists")
     p.add_argument("--deterministic", action="store_true", help="agents play their most likely move")
     p.add_argument("--delay", type=float, default=0.6, help="seconds between agent moves")
     p.add_argument("--seed", type=int, default=None)
     args = p.parse_args()
 
-    ck = args.checkpoint or default_checkpoint(args.env)
-    if ck is None:
+    if args.env in MULTIPLAYER:
+        lo, hi = MULTIPLAYER[args.env]
+        if not lo <= args.num_players <= hi:
+            sys.exit(f"{GAME_TITLES[args.env]} is for {lo}-{hi} players")
+    ck = None if args.rule_based else (args.checkpoint or default_checkpoint(args.env))
+    if ck is None and args.env == "cambio":
+        from evaluation.cambio_heuristic import CambioHeuristic
+        agent, ck = CambioHeuristic(seed=args.seed), "the rule-based player"
+    elif ck is None:
         sys.exit(f"no checkpoint for {args.env}: pass --checkpoint")
-    agent = load_agent(ck, "cpu")
+    else:
+        agent = load_agent(ck, "cpu")
     print(f"{BOLD}{GAME_TITLES[args.env]}{RESET} vs. {ck}")
     session = GameSession(args.env, agent, num_players=args.num_players,
                           deterministic=args.deterministic, seed=args.seed)

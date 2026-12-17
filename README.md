@@ -9,6 +9,7 @@ envs/
   kuhn_poker.py   # 2 players, history-driven poker
   blackjack.py    # 1 seat vs scripted dealer, growing hand
   trio.py         # Trio, 3-6 players, memory game
+  cambio.py       # Cambio, 2-6 players, lowest hand wins (rule-based player only so far)
 model/
   backbone.py     # tokeniser + recursive (looped) transformer + heads
   agent.py        # PPOAgent: shared backbone + one GameAdapter per game
@@ -17,7 +18,7 @@ utils/obs_utils.py  # Observation list -> padded Batch, absolute -> relative sea
 training/         # rollout.py (credit assignment), ppo.py (GAE + PPO), train.py (CLI),
                   # imitate.py (behaviour cloning from a scripted player)
 evaluation/       # evaluate.py (batched matches), kuhn_exploitability.py (exact),
-                  # trio_heuristic.py (rule-based Trio player),
+                  # trio_heuristic.py, cambio_heuristic.py (rule-based players),
                   # play_session.py (you vs. agents), play_human.py (terminal),
                   # web_app.py (browser table), export_web.py (builds docs/)
 agents/           # the best trained agent per game
@@ -104,6 +105,21 @@ python -m training.train --env trio --num-players 3-6 --env-kwargs '{"trio_rewar
 * At the end of a rollout batch, unfinished episodes are **bootstrapped**
   with `V(env.observe(player))` (all included games implement `observe()`).
 * Rollouts run in eval mode; the update recomputes identical log-probs (tested).
+* Cambio (not trained yet) is ready for the same recipe; suggested start:
+
+```bash
+python -m training.imitate --env cambio --num-players 2-6 --env-kwargs '{"score_coef": 0.2}' \
+    --teacher cambio_heuristic --games 20000 --epochs 3 --batch-size 256 --amp \
+    --out runs/cambio_bc/cambio.pt
+python -m training.train --env cambio --num-players 2-6 --env-kwargs '{"score_coef": 0.2}' \
+    --init-checkpoint runs/cambio_bc/cambio.pt --iterations 1000 --num-envs 64 \
+    --steps-per-iter 32 --lr 5e-5 --epochs 2 --minibatch-size 256 --entropy-coef 0.005
+cp checkpoints/cambio_best.pt agents/cambio.pt && python -m evaluation.export_web
+```
+
+  Evaluations during training report the head-to-head against the rule-based
+  player, as for Trio. `memory="history"` (env kwarg) makes the network
+  remember cards from the history alone instead of seeing them in their slots.
 * Useful flags: `--lr-schedule linear` (default; Adam needs a decaying lr to settle),
   `--amp` (bf16), `--gpu-mem-fraction` (on Windows, prevents GPU memory spilling
   into system RAM, which slows training ~7x), `--threads`, `--env-kwargs` (JSON),
@@ -118,6 +134,7 @@ python -m training.train --env trio --num-players 3-6 --env-kwargs '{"trio_rewar
 | Blackjack | -0.047 per hand = the exact optimum (DP) |
 | Kuhn Poker | best exploitability 0.120 (uniform 0.458); self-play PPO cycles |
 | Trio | imitation + PPO fine-tune: wins 68/52/37/29% vs rule-based players at 3/4/5/6 players (fair share 33/25/20/17%) |
+| Cambio | not trained yet; the rule-based player wins 90/81/68/62/59% vs random players at 2/3/4/5/6 players (fair share 50/33/25/20/17%) |
 
 ## Play against the agents
 
@@ -127,6 +144,7 @@ python -m training.train --env trio --num-players 3-6 --env-kwargs '{"trio_rewar
 python -m evaluation.play_human --env trio --num-players 4
 python -m evaluation.play_human --env kuhn_poker
 python -m evaluation.play_human --env blackjack
+python -m evaluation.play_human --env cambio --num-players 3   # rule-based opponents until agents/cambio.pt exists
 ```
 
 **Browser**: `docs/` is a static site that runs Python in the page with
@@ -155,6 +173,10 @@ each hand from the same shuffled shoe, so you can compare. Trio: you and
 Agent moves wait for a "Next action" click (or Space) unless "Auto-play agents"
 is on. Trio has no move log: you see only what a player at the table would,
 so remembering the revealed cards is up to you.
+Cambio: you and 1-5 opponents (the rule-based player until a trained agent is
+exported); you see your two bottom cards during your first turn and every card
+you look at until the next move; the table shows the current and previous
+turn's moves. "Memory aid" shows every card you have seen.
 
 ## Evaluation
 
@@ -173,6 +195,30 @@ win the trio. Win with 3 trios or the trio of 7s. 21 actions:
 `2k/2k+1` = lowest/highest of the player k seats after you, `12+j` = flip middle card j.
 Reward: winner +1, others −1/(n−1); `max_turns` (300) → draw. Optional zero-sum
 shaping `trio_reward` (taker +β, others −β/(n−1)), used for training only.
+
+## Cambio
+
+54 cards (52 + 2 jokers). Values: Joker 0, red King −1, Ace 1, 2-10 face value,
+J 11, Q 12, black King 13. Four face-down cards each (2x2); you see your two
+bottom cards once. Turn: take the top discard and swap it with one of your
+cards, or draw from the deck and swap it in or discard it. A card discarded
+straight from the deck has a power: 7/8 look at one of your cards, 9/10 look
+at another player's card, J/Q blind swap one of yours with another player's,
+black King look at another player's card and then maybe swap it with one of
+yours. After the first round you may call Cambio instead of playing: everyone
+else plays one more turn, the caller's cards are locked, lowest total wins
+(ties share). `max_turns` (100) also ends the round. Not implemented:
+"sticking" matching cards out of turn (real-time).
+
+81 actions: `0` draw, `1` take discard, `2` call Cambio, `3` discard, `4` skip,
+`5+s` replace own slot s, `9+s` look at own slot, `13+s` give own slot (J/Q),
+`17+s` King swap with own slot, then 20 targets each (`t = 4(k-1)+s`, slot s of
+the player k seats after you) for `21+t` look, `41+t` take (J/Q), `61+t` King look.
+Each player's knowledge is tracked from the events they saw (`envs.cambio.Memory`,
+kept up to date through swaps); with `memory="perfect"` (default) the cards the
+observer knows are shown face up in their slots, with `memory="history"` only the
+history carries them. Reward: winners share +1, others −1/(n−1); optional
+zero-sum `score_coef` shaping on the totals.
 
 ## Notes
 

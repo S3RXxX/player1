@@ -16,7 +16,8 @@ from evaluation.play_session import GameSession
 from model.agent import PPOAgent
 from model.np_backbone import NumpyAgent
 
-GAME_KW = {"kuhn_poker": {}, "blackjack": {}, "trio": {"num_players": (3, 6)}}
+GAME_KW = {"kuhn_poker": {}, "blackjack": {}, "trio": {"num_players": (3, 6)},
+           "cambio": {"num_players": (2, 6)}}
 
 
 def _export(tmp_path, game, **cfg):

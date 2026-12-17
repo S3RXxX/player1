@@ -5,6 +5,7 @@ Usage (run from the project root):
     python -m training.train --env kuhn_poker --iterations 2000
     python -m training.train --env blackjack  --iterations 2000
     python -m training.train --env trio --num-players 3-6 --iterations 5000
+    python -m training.train --env cambio --num-players 2-6 --iterations 2000
 """
 
 import argparse
@@ -157,10 +158,12 @@ def main():
                 expl = exploitability(agent, device)
                 extra = f" exploitability={expl:.4f}"
                 score_for_best = -expl
-            elif args.env == "trio":
+            elif args.env in ("trio", "cambio"):
                 from evaluation.evaluate import evaluate_vs_agent
+                from evaluation.cambio_heuristic import CambioHeuristic
                 from evaluation.trio_heuristic import TrioHeuristic
-                h2h = evaluate_vs_agent(agent, TrioHeuristic(seed=it), env_factory,
+                rule_based = {"trio": TrioHeuristic, "cambio": CambioHeuristic}[args.env]
+                h2h = evaluate_vs_agent(agent, rule_based(seed=it), env_factory,
                                         num_episodes=args.eval_episodes, device=device)
                 extra = (f" vs_heuristic: reward={h2h['avg_reward']:.3f} win={h2h['win_rate']:.2f} "
                          f"draw={h2h['draw_rate']:.2f}")

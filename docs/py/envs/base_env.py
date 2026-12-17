@@ -45,6 +45,8 @@ from typing import Any, Dict, List, Optional
 MAX_RANKS = 16
 MAX_SUITS = 8
 SUIT_NONE = 4                      # "deck without suits"
+SUIT_JOKER = 5                     # jokers (rank JOKER_RANK)
+JOKER_RANK = 13
 NUM_REAL_CARDS = MAX_RANKS * MAX_SUITS
 PAD_CARD = NUM_REAL_CARDS
 HIDDEN_CARD = NUM_REAL_CARDS + 1
@@ -86,6 +88,8 @@ def card_str(card_id: int) -> str:
     if card_id == HIDDEN_CARD:
         return "??"
     rank, suit = card_rank(card_id), card_suit(card_id)
+    if suit == SUIT_JOKER:
+        return "JK"
     if suit >= 4:  # suit-less deck: show the raw number
         return str(rank)
     ranks = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"]

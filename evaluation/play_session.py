@@ -19,6 +19,9 @@ Game modes
 * blackjack:  the agent replays the hand from the same shuffled shoe
               after you; totals compared.
 * trio:       you and n-1 copies of the agent (3-6 players), win counts.
+* cambio:     you and n-1 copies of the agent (2-6 players), win counts.
+              Until a trained agent exists, the rule-based player
+              (evaluation/cambio_heuristic.py) is the opponent.
 """
 
 import copy
@@ -28,20 +31,31 @@ import random
 from typing import Dict, List, Optional
 
 from envs import make_env
-from envs.base_env import card_rank, card_suit
+from envs import cambio as cb
+from envs.base_env import SUIT_JOKER, card_rank, card_suit
 from envs.blackjack import hand_value
 from envs.trio import ASK_ACTIONS
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-GAMES = ("kuhn_poker", "blackjack", "trio")
-GAME_TITLES = {"kuhn_poker": "Kuhn Poker", "blackjack": "Blackjack", "trio": "Trio"}
+GAMES = ("kuhn_poker", "blackjack", "trio", "cambio")
+GAME_TITLES = {"kuhn_poker": "Kuhn Poker", "blackjack": "Blackjack", "trio": "Trio",
+               "cambio": "Cambio"}
+MULTIPLAYER = {"trio": (3, 6), "cambio": (2, 6)}         # games with a table size choice
+SLOT_NAMES = ("top-left", "top-right", "bottom-left", "bottom-right")
 
 _RANKS = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"]
 _SUITS = ["♣", "♦", "♥", "♠"]  # clubs, diamonds, hearts, spades
 
 
+def card_text(card_id: int) -> str:
+    c = card_json(card_id)
+    return c["rank"] + c.get("suit", "")
+
+
 def card_json(card_id: int, show_suit: bool = True) -> dict:
     r, s = card_rank(card_id), card_suit(card_id)
+    if s == SUIT_JOKER:
+        return {"rank": "Joker", "joker": True}
     out = {"rank": _RANKS[r] if r < len(_RANKS) else str(r)}
     if show_suit and s < 4:
         out["suit"] = _SUITS[s]
@@ -113,7 +127,8 @@ class GameSession:
         self.agent = agent
         self.deterministic = deterministic
         self.rng = random.Random(seed)
-        self.num_players = num_players if game == "trio" else (2 if game == "kuhn_poker" else 1)
+        self.num_players = num_players if game in MULTIPLAYER else (2 if game == "kuhn_poker" else 1)
+        self.memory_aid = False       # cambio: show every card you have seen (and can still place)
         self.hand_no = 0
         self.score = {"hands": 0, "human": 0.0, "agent": 0.0, "wins": 0, "losses": 0, "draws": 0}
         self.new_hand()
@@ -138,10 +153,19 @@ class GameSession:
             self.agent_log: List[str] = []
             self.human = 0
         else:
-            self.env = make_env("trio", num_players=self.num_players)
+            self.env = make_env(self.game, num_players=self.num_players)
             self.env.reset(seed=seed)
             self.human = 0
-            self.log.append(f"New game. P{self.env.turn} ({self._name(self.env.turn)}) starts.")
+            self.log.append(f"New game. {self._name(self.env.turn)} start"
+                            f"{'' if self.env.turn == self.human else 's'}.")
+        if self.game == "cambio":
+            # cards the human is looking at right now: {(seat, slot): (card, until)}
+            # until = "human": the initial peek, kept until the end of your first turn;
+            #         "next":  a power's peek, kept until the next move by anyone
+            self.peek = {(self.human, s): (self.env.slots[self.human][s], "human")
+                         for s in cb.INITIAL_PEEK}
+            self.this_turn: List[str] = []
+            self.prev_turn: List[str] = []
 
     # -- turn logic -----------------------------------------------------------
     def done(self) -> bool:
@@ -204,6 +228,9 @@ class GameSession:
         desc = self._describe(seat, action)
         before = list(env.revealed) if self.game == "trio" else []
         frozen = self.view() if self.game == "trio" and self.pause_at_turn_end else None
+        if self.game == "cambio":
+            self._apply_cambio(seat, action, desc)
+            return
         res = env.step(action)
         self.last_event = res.info.get("event")
         if self.game == "trio":
@@ -225,6 +252,29 @@ class GameSession:
                 self.paused = self._freeze(frozen, value, env.history_owners[-1],
                                            env.history_slots[-1])
         self.log.append(desc)
+        if res.done:
+            self._finish(res)
+
+    def _apply_cambio(self, seat: int, action: int, desc: str):
+        env = self.env
+        # a power's peek disappears with the next move; the initial peek at the
+        # end of your first turn
+        self.peek = {k: v for k, v in self.peek.items() if v[1] == "human"}
+        turn_before = env.turn_count
+        res = env.step(action)
+        self.last_event = res.info.get("event")
+        if seat == self.human and env.turn_count != turn_before:
+            self.peek = {}
+        if seat == self.human and env.events[-1][5]:            # a private look by the human
+            a, _, card, owner, slot, _ = env.events[-1]
+            if a != cb.DRAW_DECK:
+                self.peek[(owner, slot)] = (card, "next")
+        if seat == self.human and action == cb.DRAW_DECK:
+            desc += f" ({card_text(env.held)})"
+        self.this_turn.append(desc)
+        self.log.append(desc)
+        if env.turn_count != turn_before:
+            self.prev_turn, self.this_turn = self.this_turn, []
         if res.done:
             self._finish(res)
 
@@ -261,6 +311,22 @@ class GameSession:
             self.result = {"reward": mine, "agent_reward": theirs,
                            "text": f"You {word[mine]} ({mine:+g}); the agent would "
                                    f"{word[theirs]} ({theirs:+g}) with the same shoe."}
+        elif self.game == "cambio":
+            winners, totals = res.info["winners"], res.info["totals"]
+            names = " and ".join(self._name(w) for w in winners)
+            tied = len(winners) > 1
+            if self.human in winners:
+                s["draws" if tied else "wins"] += 1
+            else:
+                s["losses"] += 1
+            verb = "tie" if tied else ("win" if winners == [self.human] else "wins")
+            text = f"{names} {verb} with {totals[winners[0]]} point" \
+                   f"{'' if abs(totals[winners[0]]) == 1 else 's'}."
+            caller = res.info.get("caller")
+            if caller is not None and caller not in winners:
+                text += f" {self._name(caller)} called Cambio and lost."
+            self.result = {"winners": winners, "totals": totals, "text": text}
+            self.log.append(text)
         else:
             winner = res.info.get("winner")
             if winner is None:
@@ -296,12 +362,58 @@ class GameSession:
     def _name(self, seat: int) -> str:
         if seat == self.human:
             return "You"
-        if self.game == "trio":
+        if self.game in MULTIPLAYER:
             return f"Agent {(seat - self.human) % self.num_players}"
         return "Agent"
 
+    def _whose(self, owner: int, actor: int) -> str:
+        if owner == actor:
+            return "your" if actor == self.human else "their"
+        return "your" if owner == self.human else f"{self._name(owner)}'s"
+
+    def _describe_cambio(self, seat: int, action: int) -> str:
+        env, n = self.env, self.env.num_players
+        who = self._name(seat)
+        you = seat == self.human
+        verb = (lambda v: v) if you else (lambda v: v + ("es" if v.endswith(("sh", "ch")) else "s"))
+        if action == cb.CALL:
+            return f"{who} call{'' if you else 's'} CAMBIO!"
+        if action == cb.DRAW_DECK:
+            return f"{who} {verb('draw')} from the deck"
+        if action == cb.DRAW_DISCARD:
+            return f"{who} {verb('take')} the {card_text(env.discard[-1])} from the discard pile"
+        if action == cb.DISCARD:
+            power = {"peek_own": "may look at an own card", "peek_other": "may look at another's card",
+                     "swap": "may blind-swap", "king": "may look and swap"}.get(cb.card_power(env.held))
+            return (f"{who} {verb('discard')} the {card_text(env.held)}"
+                    + (f" and {power}" if power else ""))
+        if action == cb.SKIP:
+            return f"{who} {verb('skip')} the power" if env.phase != cb.P_KING_SWAP else \
+                f"{who} {verb('keep')} {'your' if you else 'their'} cards"
+        if action >= cb.PEEK_OTHER:
+            base = (cb.KING_PEEK if action >= cb.KING_PEEK else
+                    cb.SWAP_TARGET if action >= cb.SWAP_TARGET else cb.PEEK_OTHER)
+            owner, slot = cb.target_seat_slot(seat, action - base, n)
+            card = f"{self._whose(owner, seat)} {SLOT_NAMES[slot]} card"
+            if base == cb.SWAP_TARGET:
+                return f"{who} {verb('swap')} it with {card}"
+            return f"{who} {verb('look')} at {card}"
+        slot = (action - cb.REPLACE) % cb.SLOTS
+        mine = f"{'your' if you else 'their'} {SLOT_NAMES[slot]} card"
+        if action < cb.PEEK_OWN:
+            old = env.slots[seat][slot]
+            return f"{who} {verb('replace')} {mine} (the {card_text(old)} goes to the discard pile)"
+        if action < cb.SWAP_OWN:
+            return f"{who} {verb('look')} at {mine}"
+        if action < cb.KING_SWAP:
+            return f"{who} {verb('give')} {mine} in a blind swap"
+        o, s = env.pending
+        return f"{who} {verb('swap')} {mine} with {self._whose(o, seat)} {SLOT_NAMES[s]} card"
+
     def _describe(self, seat: int, action: int) -> str:
         who = self._name(seat)
+        if self.game == "cambio":
+            return self._describe_cambio(seat, action)
         if self.game != "trio":
             return f"{who}: {self.env.action_names[action]}"
         n = self.env.num_players
@@ -325,10 +437,36 @@ class GameSession:
             return []
         out = []
         for a in self.env.legal_actions():
-            out.append({"id": a, "label": self._action_label(a)})
+            item = {"id": a, "label": self._action_label(a)}
+            if self.game == "cambio" and a >= cb.REPLACE:
+                item["seat"], item["slot"] = self._cambio_card_of(a)
+            out.append(item)
         return out
 
+    def _cambio_card_of(self, a: int):
+        """(seat, slot) of the card a Cambio action points at."""
+        if a >= cb.PEEK_OTHER:
+            base = (cb.KING_PEEK if a >= cb.KING_PEEK else
+                    cb.SWAP_TARGET if a >= cb.SWAP_TARGET else cb.PEEK_OTHER)
+            return cb.target_seat_slot(self.human, a - base, self.env.num_players)
+        return self.human, (a - cb.REPLACE) % cb.SLOTS
+
     def _action_label(self, a: int) -> str:
+        if self.game == "cambio":
+            env = self.env
+            fixed = {cb.DRAW_DECK: "Draw from the deck",
+                     cb.DRAW_DISCARD: f"Take the {card_text(env.discard[-1])}" if env.discard else "",
+                     cb.CALL: "Call Cambio!",
+                     cb.DISCARD: f"Discard the {card_text(env.held)}" if env.held is not None else "",
+                     cb.SKIP: "Keep my cards" if env.phase == cb.P_KING_SWAP else "Skip the power"}
+            if a in fixed:
+                return fixed[a]
+            seat, slot = self._cambio_card_of(a)
+            whose = "my" if seat == self.human else f"{self._name(seat)}'s"
+            verb = ("Replace" if a < cb.PEEK_OWN else "Look at" if a < cb.SWAP_OWN else
+                    "Give" if a < cb.KING_SWAP else "Swap with" if a < cb.PEEK_OTHER else
+                    "Look at" if a < cb.SWAP_TARGET else "Take" if a < cb.KING_PEEK else "Look at")
+            return f"{verb} {whose} {SLOT_NAMES[slot]} card"
         if self.game != "trio":
             return self.env.action_names[a].capitalize()
         n = self.env.num_players
@@ -412,3 +550,62 @@ class GameSession:
         return {"players": players, "middle": middle, "turn_count": e.turn_count,
                 "max_turns": e.max_turns, "last_turn": self.last_turn,
                 "revealed_this_turn": [v for v, _, _ in e.revealed]}
+
+    # -- cambio -----------------------------------------------------------------
+    PHASE_PROMPTS = {
+        cb.START: "Draw a card, take the discard{call}.",
+        cb.DRAWN: "You drew the {held}: click one of your cards to replace it, or discard it{power}.",
+        cb.TOOK_DISCARD: "Click one of your cards to replace it with the {held}.",
+        cb.P_PEEK_OWN: "7/8: click one of your cards to look at it (or skip).",
+        cb.P_PEEK_OTHER: "9/10: click another player's card to look at it (or skip).",
+        cb.P_SWAP_OWN: "J/Q blind swap: click the card of yours to give away (or skip).",
+        cb.P_SWAP_TARGET: "Blind swap: click the card to take from another player.",
+        cb.P_KING_PEEK: "Black King: click another player's card to look at it (or skip).",
+        cb.P_KING_SWAP: "Black King: click one of your cards to swap it with that card, or keep yours.",
+    }
+    POWER_TEXT = {"peek_own": " (power: look at one of your cards)",
+                  "peek_other": " (power: look at another player's card)",
+                  "swap": " (power: blind swap)", "king": " (power: look, then maybe swap)"}
+
+    def _view_cambio(self) -> dict:
+        e = self.env
+        n, done = e.num_players, self.done()
+        known = e.memories[self.human].known if self.memory_aid else {}
+        players = []
+        for k in range(n):                       # clockwise from the human
+            seat = (self.human + k) % n
+            cards = []
+            for s, c in enumerate(e.slots[seat]):
+                face, how = None, None
+                if done:
+                    face, how = c, "end"
+                elif (seat, s) in self.peek and self.peek[(seat, s)][0] == c:
+                    face, how = c, "peek"
+                elif (seat, s) in known:
+                    face, how = c, "known"
+                cards.append({"card": card_json(face) if face is not None else None,
+                              "shown": how, "value": cb.card_value(face) if face is not None else None})
+            players.append({
+                "seat": seat, "name": self._name(seat), "cards": cards,
+                "to_act": not done and e.turn == seat, "caller": e.caller == seat,
+                "total": e.totals[seat] if done else None,
+                "winner": done and seat in e.winners,
+            })
+        held = None
+        if e.held is not None and not done:
+            visible = e.turn == self.human or e.held_public
+            held = {"by": self._name(e.turn), "card": card_json(e.held) if visible else None}
+        prompt = ""
+        if self.human_to_act():
+            power = cb.card_power(e.held) if e.held is not None else None
+            prompt = self.PHASE_PROMPTS[e.phase].format(
+                held=card_text(e.held) if e.held is not None else "",
+                call=", or call Cambio" if cb.CALL in e.legal_actions() else "",
+                power=self.POWER_TEXT.get(power, ""))
+        return {"players": players,
+                "discard": card_json(e.discard[-1]) if e.discard else None,
+                "deck": len(e.deck), "held": held, "prompt": prompt,
+                "caller": None if e.caller is None else self._name(e.caller),
+                "this_turn": list(self.this_turn), "prev_turn": list(self.prev_turn),
+                "turn_count": e.turn_count, "max_turns": e.max_turns,
+                "memory_aid": self.memory_aid}

@@ -10,12 +10,12 @@
 <body>
 <header>
   <h1>Play against the agents</h1>
-  <p class="muted">One recursive-transformer network, trained by self-play, for three card games.
+  <p class="muted">One recursive-transformer network, trained by self-play, for card games.
   Everything runs in your browser: the game rules and the network are Python (Pyodide + NumPy).</p>
 </header>
 <main id="app"><p class="muted" id="boot">Loading Python… (first visit downloads ~15&nbsp;MB)</p></main>
 <footer class="muted">Agents: Kuhn Poker (exploitability 0.12), Blackjack (optimal play),
-Trio (beats a perfect-memory rule-based player). Source: player1 project.</footer>
+Trio (beats a perfect-memory rule-based player), Cambio (rule-based player for now). Source: player1 project.</footer>
 
 <script type="module">
 // The only JavaScript: boot Pyodide, then forward clicks to Python (evaluation/web_app.py).

@@ -92,3 +92,26 @@ button.active { background: var(--ink); color: #fff; border-color: var(--ink); }
 .log h3 { margin: 4px 0; font-size: 14px; } .log ul { margin: 0; padding-left: 18px; font-size: 14px; }
 .rules { margin: 12px 0; }
 @media (max-width: 640px) { .player { min-width: 0; width: 100%; } .tcard { width: 30px; height: 44px; font-size: 16px; } }
+
+/* Cambio */
+.cambio .others { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
+.cambio .player { min-width: 0; text-align: center; }
+.cgrid { display: grid; grid-template-columns: repeat(2, auto); gap: 6px; justify-content: center; }
+.cambio .card { position: relative; padding: 0; }
+.cambio .card .cval { position: absolute; top: 2px; right: 5px; font-size: 11px; color: var(--muted); }
+.cambio .card .pct { position: absolute; bottom: -8px; }
+.cambio .card.clickable { border: 3px solid var(--accent); }
+.cambio .card.clickable:hover { transform: translateY(-3px); outline: 3px solid #fff; }
+.cambio .card.peek { outline: 3px solid var(--accent); }
+.cambio .card.known { opacity: .8; border: 2px dashed var(--accent); }
+.cambio .card.gone { background: transparent; box-shadow: none; border: 2px dashed #ffffff33; }
+.cambio-mid { display: flex; gap: 18px; justify-content: center; align-items: flex-end; }
+.pile { display: flex; flex-direction: column; align-items: center; }
+.turn.caller { background: var(--red); }
+.ctotal { margin-top: 6px; font-weight: 700; } .ctotal.win { color: #ffd37a; }
+.moves { display: flex; gap: 16px; justify-content: center; flex-wrap: wrap; background: #0003;
+         border-radius: 8px; padding: 4px 12px; font-size: 14px; }
+.moves ul { margin: 2px 0; padding-left: 18px; }
+.prompt { font-weight: 600; text-align: center; }
+.cambio-call { background: var(--red) !important; border-color: var(--red) !important; }
+@media (max-width: 640px) { .cambio .card { width: 44px; height: 64px; } .cambio .card .rank { font-size: 18px; } }

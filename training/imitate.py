@@ -11,6 +11,8 @@ Loss = cross-entropy(policy, teacher action)
 
     python -m training.imitate --env trio --num-players 3-6 --teacher trio_heuristic \
         --games 3000 --epochs 3 --out runs/trio_bc/trio.pt
+    python -m training.imitate --env cambio --num-players 2-6 --teacher cambio_heuristic \
+        --games 20000 --epochs 3 --out runs/cambio_bc/cambio.pt
 """
 
 import argparse
@@ -31,8 +33,10 @@ TEACHERS = {}
 
 
 def _register_teachers():
+    from evaluation.cambio_heuristic import CambioHeuristic
     from evaluation.trio_heuristic import TrioHeuristic
     TEACHERS["trio_heuristic"] = TrioHeuristic
+    TEACHERS["cambio_heuristic"] = CambioHeuristic
 
 
 def generate(env_factory: Callable[[], CardGameEnv], teacher, num_games: int, gamma: float,
@@ -112,7 +116,7 @@ def main():
     p.add_argument("--env", choices=list(ENV_REGISTRY), required=True)
     p.add_argument("--num-players", type=str, default=None)
     p.add_argument("--env-kwargs", type=str, default=None)
-    p.add_argument("--teacher", choices=["trio_heuristic"], required=True)
+    p.add_argument("--teacher", choices=sorted(TEACHERS), required=True)
     p.add_argument("--games", type=int, default=3000)
     p.add_argument("--epochs", type=int, default=3)
     p.add_argument("--batch-size", type=int, default=256)
