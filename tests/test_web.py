@@ -163,3 +163,26 @@ def test_web_app_steps_agents_and_hides_trio_log(tmp_path):
         assert app.auto_pending() == app.agent_pending()
 
     asyncio.run(run())
+
+
+def test_trio_pauses_at_turn_end_with_cards_face_up(tmp_path):
+    _, agent = _export(tmp_path, "trio")
+    s = GameSession("trio", agent, num_players=4, seed=0, pause_at_turn_end=True)
+    rng = random.Random(2)
+    pauses = 0
+    for _ in range(2000):
+        if s.done():
+            break
+        if s.paused:
+            pauses += 1
+            v = s.view()
+            assert not v["your_turn"] and not v["actions"] and not s.human_to_act()
+            shown = [c["value"] for p in v["players"] for c in p["cards"] if c["revealed"]]
+            shown += [m["value"] for m in v["middle"] if m["state"] == "revealed"]
+            assert sorted(shown) == sorted(c["value"] for c in v["last_turn"]["cards"])
+            assert s.agent_step() and s.paused is None          # agent_step = "Next"
+        elif s.human_to_act():
+            s.human_step(rng.choice([a["id"] for a in s.actions()]))
+        else:
+            s.agent_step()
+    assert pauses > 0

@@ -88,11 +88,12 @@ class App:
     async def start(self, game: Optional[str] = None):
         self.game = game or self.game
         agent = await self._agent(self.game)
-        self.session = GameSession(self.game, agent, num_players=self.num_players)
+        self.session = GameSession(self.game, agent, num_players=self.num_players,
+                                   pause_at_turn_end=True)
 
     def agent_pending(self) -> bool:
         s = self.session
-        return s is not None and not s.done() and not s.human_to_act()
+        return s is not None and not s.done() and (s.paused is not None or not s.human_to_act())
 
     def auto_pending(self) -> bool:
         """True if the page should play the next agent move by itself."""
@@ -100,7 +101,7 @@ class App:
 
     def next_delay(self) -> int:
         """Milliseconds to wait before the next agent move."""
-        if self.session and self.session.last_event in ("mismatch", "trio"):
+        if self.session and (self.session.paused or self.session.last_event in ("mismatch", "trio")):
             return TURN_END_DELAY_MS
         return AGENT_DELAY_MS[self.game]
 
@@ -191,6 +192,16 @@ class App:
             val = f' <span class="muted">(agent\'s value estimate for you: {hint["value"]:+.2f})</span>' \
                 if hint else ""
             return f'<div class="status yours">Your move.{val}</div>'
+        if v.get("paused"):
+            lt = v["last_turn"]
+            what = f"won a trio of {lt['cards'][-1]['value']}s" if lt["outcome"] == "trio" \
+                else "no match, the cards go back"
+            whose = "Your" if lt["who"] == "You" else esc(lt["who"]) + "&rsquo;s"
+            msg = f"{whose} turn is over: {what}."
+            if self.auto_play:
+                return f'<div class="status wait">{msg}</div>'
+            return (f'<div class="status wait">{msg}'
+                    f'{btn("Next", "agent", cls="primary", title="Shortcut: Space")}</div>')
         if self.auto_play:
             return f'<div class="status wait">{esc(v["to_act"])} is thinking…</div>'
         return (f'<div class="status wait">{esc(v["to_act"])} to act.'
@@ -279,7 +290,7 @@ class App:
                if cur else "")
         last = ""
         lt = v.get("last_turn")
-        if lt and self.session.last_event in ("mismatch", "trio"):   # only until the next move
+        if lt and v.get("paused"):                 # only while the finished turn is on show
             seq = ", ".join(f'{c["value"]} ({esc(c["from"])})' for c in lt["cards"])
             what = "won a trio" if lt["outcome"] == "trio" else "no match"
             last = f'<div class="last">Last turn: {esc(lt["who"])} revealed {seq}: <strong>{what}</strong></div>'

@@ -101,8 +101,14 @@ def load_agent(path: str, device="cpu") -> TorchPolicy:
 # ---------------------------------------------------------------------------
 class GameSession:
     def __init__(self, game: str, agent, num_players: int = 4,
-                 deterministic: bool = False, seed: Optional[int] = None):
+                 deterministic: bool = False, seed: Optional[int] = None,
+                 pause_at_turn_end: bool = False):
+        """pause_at_turn_end (Trio): when a turn ends without ending the game,
+        view() keeps showing the table as it was at that moment, with every card
+        of the turn face up, until the next agent_step() (or resume())."""
         assert game in GAMES, game
+        self.pause_at_turn_end = pause_at_turn_end
+        self.paused: Optional[dict] = None
         self.game = game
         self.agent = agent
         self.deterministic = deterministic
@@ -119,6 +125,7 @@ class GameSession:
         self.result: Optional[dict] = None
         self.last_turn: Optional[dict] = None     # trio: the previous turn's reveals
         self.last_event: Optional[str] = None
+        self.paused = None
         seed = self.rng.randrange(2 ** 31)
         if self.game == "kuhn_poker":
             self.env = make_env("kuhn_poker")
@@ -141,7 +148,12 @@ class GameSession:
         return self.result is not None
 
     def human_to_act(self) -> bool:
-        return not self.done() and self.env.current_player() == self.human
+        return not self.done() and not self.paused and self.env.current_player() == self.human
+
+    def resume(self) -> bool:
+        """Leave the end-of-turn pause. Returns False if there was none."""
+        was, self.paused = self.paused, None
+        return was is not None
 
     def _choose(self, env, seat: int) -> int:
         probs, _ = self.agent.action_probs(env.observe(seat))
@@ -159,7 +171,10 @@ class GameSession:
         return {"probs": {a: round(float(probs[a]), 3) for a in legal}, "value": round(value, 3)}
 
     def agent_step(self) -> bool:
-        """Play one agent move. Returns False if it is not an agent's turn."""
+        """Play one agent move (or leave the end-of-turn pause). Returns False
+        if it is not an agent's turn."""
+        if self.resume():
+            return True
         if self.done() or self.human_to_act():
             return False
         seat = self.env.current_player()
@@ -188,6 +203,7 @@ class GameSession:
         env = self.env
         desc = self._describe(seat, action)
         before = list(env.revealed) if self.game == "trio" else []
+        frozen = self.view() if self.game == "trio" and self.pause_at_turn_end else None
         res = env.step(action)
         self.last_event = res.info.get("event")
         if self.game == "trio":
@@ -205,6 +221,9 @@ class GameSession:
                 desc += " — no match, turn over"
             elif ev == "trio":
                 desc += f" — TRIO of {value}s!"
+            if frozen is not None and ev in ("mismatch", "trio") and not res.done:
+                self.paused = self._freeze(frozen, value, env.history_owners[-1],
+                                           env.history_slots[-1])
         self.log.append(desc)
         if res.done:
             self._finish(res)
@@ -258,6 +277,21 @@ class GameSession:
             self.result = {"winner": winner, "text": text}
             self.log.append(text)
 
+    def _freeze(self, v: dict, value: int, source: int, idx: int) -> dict:
+        """The view taken just before a turn's last reveal, with that card face
+        up too: the table as everyone saw it when the turn ended."""
+        if source < 0:
+            v["middle"][idx] = {"state": "revealed", "value": value}
+        else:
+            p = next(p for p in v["players"] if p["seat"] == source)
+            p["cards"][idx] = {"value": value, "revealed": True}
+        for p in v["players"]:
+            p["low_action"] = p["high_action"] = None
+        v.update(your_turn=False, actions=[], paused=True, last_turn=self.last_turn,
+                 last_event=self.last_event, log=list(self.log), score=dict(self.score),
+                 revealed_this_turn=v["revealed_this_turn"] + [value])
+        return v
+
     # -- descriptions ---------------------------------------------------------
     def _name(self, seat: int) -> str:
         if seat == self.human:
@@ -305,6 +339,8 @@ class GameSession:
         return f"Middle {a - ASK_ACTIONS + 1}"
 
     def view(self) -> dict:
+        if self.paused is not None:
+            return self.paused
         v = {
             "game": self.game, "title": GAME_TITLES[self.game], "hand_no": self.hand_no,
             "done": self.done(), "result": self.result, "score": dict(self.score),
