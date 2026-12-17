@@ -58,12 +58,21 @@ async function run(cmd, arg = "") {
 }
 
 function schedule() {
-  if (app.agent_pending()) timer = setTimeout(() => run("agent"), app.next_delay());
+  if (app.auto_pending()) timer = setTimeout(() => run("agent"), app.next_delay());
 }
 
 root.addEventListener("click", (e) => {
   const el = e.target.closest("[data-cmd]");
   if (el && !el.disabled) run(el.dataset.cmd, el.dataset.arg || "");
+});
+
+// Space / Enter / N: "Next action" (play one agent move) when agents wait for you.
+document.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.target.closest("input, textarea")) return;
+  if ([" ", "Enter", "n", "N"].includes(e.key) && app.agent_pending()) {
+    e.preventDefault();
+    run("agent");
+  }
 });
 
 say("Loading the Trio agent…");

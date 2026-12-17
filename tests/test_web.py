@@ -136,3 +136,30 @@ def test_web_folder_sources_are_in_sync():
             f"docs/py/{dst} is stale: run python -m evaluation.export_web --sources-only"
     for pkg in EMPTY_PACKAGES:
         assert os.path.exists(os.path.join(ROOT, "docs", "py", pkg))
+
+
+def test_web_app_steps_agents_and_hides_trio_log(tmp_path):
+    from evaluation.web_app import App
+    _export(tmp_path, "trio")
+
+    async def loader(game):
+        return (tmp_path / f"{game}.npz").read_bytes()
+
+    async def run():
+        app = App(loader)
+        page = await app.handle("game", "trio")
+        assert not app.auto_play and not app.auto_pending()
+        assert 'class="log"' not in page and "move log" not in page
+        for _ in range(300):
+            if app.session.done():
+                break
+            if app.agent_pending():
+                assert 'data-cmd="agent"' in app.render()      # the "Next action" button
+                page = await app.handle("agent")
+            else:
+                page = await app.handle("act", app.session.view()["actions"][0]["id"])
+            assert 'class="log"' not in page
+        await app.handle("auto")
+        assert app.auto_pending() == app.agent_pending()
+
+    asyncio.run(run())

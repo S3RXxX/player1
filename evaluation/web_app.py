@@ -4,7 +4,11 @@ Browser front-end for playing the trained agents, written in Python.
 Runs inside Pyodide (docs/index.html): this module keeps the app state,
 renders the whole page as HTML and handles every click. The page's
 JavaScript only boots Pyodide, forwards clicks (`data-cmd` / `data-arg`
-attributes) to `App.handle` and schedules agent moves.
+attributes) to `App.handle` and, when auto-play is on, schedules agent moves.
+
+By default agent moves wait for a "Next action" click, so you can follow each
+reveal at your own pace. Trio has no move log: remembering what was revealed
+is the game, so the page shows only what a player at a real table would see.
 
 It is also importable with plain CPython (tests/test_web.py drives it).
 """
@@ -70,7 +74,8 @@ class App:
         self.game = "trio"
         self.num_players = 4
         self.show_hints = False
-        self.show_log = True
+        self.show_log = True          # Kuhn Poker / Blackjack only
+        self.auto_play = False        # False: agents wait for "Next action"
         self.session: Optional[GameSession] = None
         self.error: Optional[str] = None
 
@@ -88,6 +93,10 @@ class App:
     def agent_pending(self) -> bool:
         s = self.session
         return s is not None and not s.done() and not s.human_to_act()
+
+    def auto_pending(self) -> bool:
+        """True if the page should play the next agent move by itself."""
+        return self.auto_play and self.agent_pending()
 
     def next_delay(self) -> int:
         """Milliseconds to wait before the next agent move."""
@@ -115,6 +124,8 @@ class App:
                 self.show_hints = not self.show_hints
             elif cmd == "log":
                 self.show_log = not self.show_log
+            elif cmd == "auto":
+                self.auto_play = not self.auto_play
             elif cmd != "render":
                 raise ValueError(f"unknown command {cmd!r}")
         except Exception as e:                      # show, don't crash the page
@@ -132,7 +143,7 @@ class App:
             parts.append(f'<div class="error">{esc(self.error)}</div>')
         parts.append(getattr(self, f"_table_{self.game}")(v, hint))
         parts.append(self._status(v, hint))
-        if self.show_log and v["log"]:
+        if self.game != "trio" and self.show_log and v["log"]:
             items = "".join(f"<li>{esc(line)}</li>" for line in reversed(v["log"][-60:]))
             parts.append(f'<div class="log"><h3>Moves (newest first)</h3><ul>{items}</ul></div>')
         parts.append(f'<details class="rules"><summary>Rules</summary><p>{RULES[self.game]}</p></details>')
@@ -146,9 +157,13 @@ class App:
             extra = '<span class="label">Players</span>' + "".join(
                 btn(str(n), "players", n, "small active" if n == self.num_players else "small")
                 for n in (3, 4, 5, 6))
-        toggles = (btn(("Hide" if self.show_hints else "Show") + " agent hints", "hints", cls="small")
-                   + btn(("Hide" if self.show_log else "Show") + " move log", "log", cls="small")
-                   + btn("Restart", "new", cls="small"))
+        toggles = (btn("Auto-play agents: " + ("on" if self.auto_play else "off"), "auto",
+                       cls="small active" if self.auto_play else "small",
+                       title="Off: click Next action (or press Space) for each agent move")
+                   + btn(("Hide" if self.show_hints else "Show") + " agent hints", "hints", cls="small"))
+        if self.game != "trio":
+            toggles += btn(("Hide" if self.show_log else "Show") + " move log", "log", cls="small")
+        toggles += btn("Restart", "new", cls="small")
         return (f'<nav class="tabs">{tabs}</nav>'
                 f'<div class="options">{extra}<span class="spacer"></span>{toggles}</div>')
 
@@ -176,7 +191,10 @@ class App:
             val = f' <span class="muted">(agent\'s value estimate for you: {hint["value"]:+.2f})</span>' \
                 if hint else ""
             return f'<div class="status yours">Your move.{val}</div>'
-        return f'<div class="status wait">{esc(v["to_act"])} is thinking…</div>'
+        if self.auto_play:
+            return f'<div class="status wait">{esc(v["to_act"])} is thinking…</div>'
+        return (f'<div class="status wait">{esc(v["to_act"])} to act.'
+                f'{btn("Next action", "agent", cls="primary", title="Shortcut: Space")}</div>')
 
     def _action_buttons(self, v, hint) -> str:
         probs = hint.get("probs", {}) if hint else {}
@@ -261,7 +279,7 @@ class App:
                if cur else "")
         last = ""
         lt = v.get("last_turn")
-        if lt:
+        if lt and self.session.last_event in ("mismatch", "trio"):   # only until the next move
             seq = ", ".join(f'{c["value"]} ({esc(c["from"])})' for c in lt["cards"])
             what = "won a trio" if lt["outcome"] == "trio" else "no match"
             last = f'<div class="last">Last turn: {esc(lt["who"])} revealed {seq}: <strong>{what}</strong></div>'

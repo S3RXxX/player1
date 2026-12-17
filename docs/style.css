@@ -85,6 +85,7 @@ button.active { background: var(--ink); color: #fff; border-color: var(--ink); }
           border: 1px solid var(--line); display: flex; gap: 12px; align-items: center; }
 .status.yours { border-color: var(--accent); }
 .status.done { background: #fff6ea; border-color: var(--accent); justify-content: space-between; }
+.status.wait { justify-content: space-between; }
 .error { background: #fde8e6; border: 1px solid var(--red); padding: 8px 12px; border-radius: 8px; }
 .log { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 8px 14px;
        max-height: 240px; overflow: auto; }

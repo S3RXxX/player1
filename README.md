@@ -152,6 +152,9 @@ python -m evaluation.export_web --sources-only
 Kuhn Poker: you vs. the agent, alternating seats. Blackjack: the agent replays
 each hand from the same shuffled shoe, so you can compare. Trio: you and
 2-5 agents. "Show agent hints" displays the agent's move probabilities.
+Agent moves wait for a "Next action" click (or Space) unless "Auto-play agents"
+is on. Trio has no move log: you see only what a player at the table would,
+so remembering the revealed cards is up to you.
 
 ## Evaluation
 
